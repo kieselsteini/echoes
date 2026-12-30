@@ -14,6 +14,14 @@ Graphics, sounds, music, texts and levels are decoded at runtime from your copy 
 | **Village** | **Stone circle** |
 | ![Village with barns and cows](screenshots/village.png) | ![Warriors at a stone circle](screenshots/shrine.png) |
 
+### High resolution and fog of war
+
+Both are optional and switched on in these pictures.
+
+| Fortified village | Village by the river |
+| :---: | :---: |
+| ![Village with a palisade in high resolution with fog of war](screenshots/hires-fortress.png) | ![Village next to a river in high resolution with fog of war](screenshots/hires-river.png) |
+
 ## Features
 
 - The campaign with its map of 25 regions and three difficulty levels
