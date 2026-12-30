@@ -27,7 +27,7 @@ This engine was created entirely with Claude Opus 5.6.
 - Two player games over the network (TCP/IP)
 - Computer opponents
 - Sound effects, voices and FM-synthesized music
-- Saving and loading
+- Saving and loading with seven named slots and the original dialogs
 - An extra icon in the top bar showing the current and maximum number of units (the original bar has icons for lumber and gold only)
 - Original 320x200 picture in a 4:3 aspect ratio, resizable window and fullscreen
 
@@ -85,7 +85,7 @@ The game is played with the mouse: the left button selects units (drag to select
 | Arrow keys | Scroll the map (or move the mouse to the screen border) |
 | C | Center the view on the selected unit |
 | + / - | Change the game speed |
-| F5 / F9 | Save / load the game |
+| F5 / F9 | Open the save / load dialog |
 | F8 | Show the mission objective |
 | F10 or Esc | Game menu |
 | F11 | Toggle fullscreen |
@@ -93,7 +93,7 @@ The game is played with the mouse: the left button selects units (drag to select
 | Ctrl+M / Ctrl+S | Toggle music / sound effects |
 | Ctrl+X | Quit |
 
-There is a single save slot. Saving is not available in network games, and saved games may stop loading after an update while the project is in development.
+As in the original there are seven save slots. To save, choose a slot with the mouse or the keys 1 to 7, type a name and press Enter. To load from the title screen choose *Load existing game* and *Single Player*. The slots are stored as `save1.dat` to `save7.dat` in the preferences directory. Saving is not available in network games, and saved games may stop loading after an update while the project is in development.
 
 ## Multiplayer
 

@@ -72,6 +72,8 @@ enum {
 	AI_DEFENDERS = 8, // soldiers sent against an intruder every second
 
 	SAVE_VERSION = 2,
+	SAVE_SLOTS = 7, SAVE_NAME = 19, // the name is stored behind the game, including the zero
+	SAVES_X = 52, SAVES_Y = 23, // position of the dialog for the save games
 	COMMANDS_MAX = 32,
 	MAPS_SHARED = 14, // the first custom maps have places for two players
 
@@ -91,14 +93,14 @@ enum {
 	RES_RACE_PAL = 210, RES_PALETTE = 217, // the upper half of the palette depends on the race
 	RES_FONT_BIG = 213, RES_FONT = 214,
 	RES_TOPBAR = 218, RES_RIGHTBAR = 220, RES_BOTTOMBAR = 222, RES_MINIMAP = 224, RES_PANEL = 226,
-	RES_DIALOG = 233, RES_DIALOG_QUIT = 235, RES_DIALOG_WIDE = 243, RES_BUTTON = 239, RES_BUTTON_SMALL = 241, RES_ARROW_LEFT = 244, RES_ARROW_RIGHT = 246,
+	RES_DIALOG = 233, RES_DIALOG_QUIT = 235, RES_SLOT = 237, RES_DIALOG_SAVES = 249, RES_DIALOG_WIDE = 243, RES_BUTTON = 239, RES_BUTTON_SMALL = 241, RES_ARROW_LEFT = 244, RES_ARROW_RIGHT = 246,
 	RES_TXT_TITLE = 259, RES_TITLE_PAL = 260, RES_TITLE = 261,
 	RES_CURSOR = 263, RES_CURSOR_NO = 265, RES_CURSOR_TARGET = 266, RES_CURSOR_ZOOM = 268, RES_CURSOR_SCROLL = 271, // eight directions, clockwise from up
 	RES_SPR_UNITS = 279, RES_SPR_BUILDINGS = 307, RES_SPR_CORPSE = 326, RES_SPR_WOOD = 327, RES_SPR_GOLD = 329,
 	RES_SPR_SITES = 331, RES_SPR_FIREBALL = 347, RES_SPR_ROCK = 348, RES_SPR_ARROW = 349, RES_SPR_CLOUD = 350,
 	RES_SPR_BURN_SMALL = 352, RES_SPR_BURN = 353, RES_SPR_EXPLODE = 354, RES_SPR_HEAL = 355, RES_SPR_COLLAPSE = 356,
 	RES_SPR_WATERBOLT = 357, RES_SPR_FIREBOLT = 358, RES_SPR_INFO = 359, RES_SPR_ICONS = 361, RES_ICON_FRAME = 364,
-	RES_TXT_MENU = 368, RES_TXT_OPTIONS = 376, RES_TXT_GAME = 378, RES_TXT_CAMPAIGN = 379, RES_TXT_SETUP = 381, RES_TXT_MAPS = 382, RES_TXT_OPPONENT = 383, RES_TXT_MODEM = 384, RES_TXT_QUIT = 391, RES_TXT_CONNECT = 395, RES_TXT_RACE = 404,
+	RES_TXT_MENU = 368, RES_TXT_OPTIONS = 376, RES_TXT_GAME = 378, RES_TXT_CAMPAIGN = 379, RES_TXT_SETUP = 381, RES_TXT_MAPS = 382, RES_TXT_OPPONENT = 383, RES_TXT_MODEM = 384, RES_TXT_QUIT = 391, RES_TXT_LOAD = 370, RES_TXT_SAVE = 389, RES_TXT_CONNECT = 395, RES_TXT_RACE = 404,
 	RES_COMPLETE = 410, RES_RESULT = 411, RES_RESULT_PAL = 413, RES_WIN = 419, RES_LOSE = 420, RES_BRIEF = 421, RES_BRIEF_PAL = 423,
 	RES_SPR_HEARTH = 425, RES_SPR_CHIEF = 426, RES_SPR_WARRIOR = 427, RES_SPR_KNIGHT = 428, RES_SPR_WIZARD = 429,
 	RES_SPR_TORCH_LEFT = 430, RES_SPR_TORCH_RIGHT = 431,
@@ -131,6 +133,7 @@ enum { SPEED_NORMAL = 3, SCROLL_NORMAL = 2, VOLUME_STEP = 10 };
 enum { OPT_SPEED, OPT_MUSIC, OPT_SOUND, OPT_MOUSE, OPT_KEYS, OPT_COUNT, OPT_OK = OPT_COUNT * 2, OPT_CANCEL }; // rows and buttons of the options
 enum { MODEM_MODE, MODEM_RACE, MODEM_MAP, MODEM_ROWS, MODEM_OK = MODEM_ROWS * 2, MODEM_CANCEL, MODEM_PHONE }; // rows and buttons of the connection dialog
 enum { INK_BLACK, INK_WHITE, INK_YELLOW, INK_RED, INK_GREEN, INK_GREY, INK_COUNT };
+enum { SAVES_CLOSED, SAVES_SAVE, SAVES_LOAD }; // dialog for the save games
 enum { SCREEN_FLIC, SCREEN_TITLE, SCREEN_TYPE, SCREEN_CAMPAIGN, SCREEN_CUSTOM, SCREEN_MODEM, SCREEN_BRIEFING, SCREEN_GAME, SCREEN_RESULT };
 enum { ORDER_STOP, ORDER_MOVE, ORDER_ATTACK, ORDER_ADVANCE, ORDER_BREACH, ORDER_HARVEST, ORDER_BUILD, ORDER_REPAIR, ORDER_CAST };
 enum { JOB_NONE, JOB_SITE, JOB_TRAIN, JOB_RESEARCH };
@@ -297,6 +300,9 @@ static struct state_t {
 		int gold, wood; // displayed values, they are counting up or down to the real ones
 		uint32_t select[SELECT_MAX];
 		bool typing; // the message line is open
+		int saves, slot; // dialog for the save games and the slot getting a name (or -1)
+		bool saves_menu, loading; // saves_menu: opened by the game menu, loading: "load existing game" was chosen
+		char names[SAVE_SLOTS][SAVE_NAME]; // empty for unused slots
 		char message[48];
 	} ui;
 	struct {
@@ -2453,7 +2459,7 @@ static void load_setup(const setup_t *setup) {
 	}
 	if (custom && home) { G.cam_x = home->x * TILE - VIEW_W / 2; G.cam_y = home->y * TILE - VIEW_H / 2; }
 	memset(state.ui.select, 0, sizeof(state.ui.select));
-	state.ui.page = state.ui.action = 0; state.ui.menu = state.ui.typing = false; state.ui.status[0] = 0; state.ui.help_time = 0;
+	state.ui.page = state.ui.action = 0; state.ui.menu = state.ui.typing = false; state.ui.saves = SAVES_CLOSED; state.ui.status[0] = 0; state.ui.help_time = 0;
 	state.ui.gold = G.gold[ME]; state.ui.wood = G.wood[ME];
 	stop_sounds();
 	play_music(rd16(b, 0xc8));
@@ -2469,6 +2475,7 @@ static void load_scenario(const int id, const int race) {
 // leave the mission and show the result
 static void finish_mission(const bool won) {
 	state.ui.won = won; state.ui.screen = SCREEN_RESULT; state.ui.typing = state.ui.menu = state.ui.options = state.ui.dragging = false;
+	state.ui.saves = SAVES_CLOSED;
 	stop_sounds(); play_music(-1);
 	set_palette(RES_RESULT_PAL + G.race[ME]);
 }
@@ -2633,7 +2640,7 @@ static void flic_queue(const char *name) {
 // show the title screen
 static void open_title(void) {
 	net_leave();
-	state.ui.screen = SCREEN_TITLE; state.ui.menu = state.ui.typing = false;
+	state.ui.screen = SCREEN_TITLE; state.ui.menu = state.ui.typing = false; state.ui.saves = SAVES_CLOSED;
 	stop_sounds();
 	play_music(0);
 	set_palette(RES_TITLE_PAL);
@@ -2715,30 +2722,6 @@ static void next_scenario(void) {
 	start_flics(SCREEN_TITLE);
 }
 
-// save or load the game
-static void save_game(void) {
-	if (G.humans > 1) { show_status("Not available with several players"); return; }
-	char *path = SDL_GetPrefPath("echoes", "war1");
-	const bool ok = path && SDL_SaveFile(strf("%ssave.dat", path), &G, sizeof(G));
-	SDL_free(path);
-	show_status(ok ? "Game saved" : "Unable to save the game");
-}
-static void load_game(void) {
-	if (state.ui.screen == SCREEN_GAME && G.humans > 1) { show_status("Not available with several players"); return; }
-	char *path = SDL_GetPrefPath("echoes", "war1");
-	size_t size = 0;
-	struct game_t *data = path ? SDL_LoadFile(strf("%ssave.dat", path), &size) : nullptr;
-	SDL_free(path);
-	if (data && size == sizeof(G) && data->version == SAVE_VERSION) {
-		load_scenario(clampi(data->scenario, RES_SCENARIO, RES_CUSTOM + 20), 0); // setup tiles and music
-		G = *data;
-		state.ui.gold = G.gold[ME]; state.ui.wood = G.wood[ME];
-		set_game_palette(G.tileset); // depends on the race of the player
-		state.ui.screen = SCREEN_GAME;
-	} else show_status("No saved game");
-	SDL_free(data);
-}
-
 // draw a button and check if the mouse is above it
 static bool draw_button(const int image, const int x, const int y, const char *label) {
 	const blob_t b = res(image);
@@ -2747,6 +2730,125 @@ static bool draw_button(const int image, const int x, const int y, const char *l
 	draw_image(image + (hover && state.input.left), x, y, false); // the second image is a pressed button
 	draw_text_center(RES_FONT_BIG, x + w / 2, y + 3, hover ? INK_YELLOW : INK_WHITE, label);
 	return hover;
+}
+
+// return the file of a save slot, empty when there is no preferences directory
+static const char *save_path(const int slot) {
+	char *folder = SDL_GetPrefPath("echoes", "war1");
+	const char *path = folder ? strf("%ssave%d.dat", folder, slot + 1) : "";
+	SDL_free(folder);
+	return path;
+}
+
+// return the content of a save slot or nothing, the name is stored behind the game
+static uint8_t *read_save(const int slot) {
+	size_t size = 0;
+	uint8_t *data = SDL_LoadFile(save_path(slot), &size);
+	if (data && size == sizeof(G) + SAVE_NAME && ((const struct game_t *)data)->version == SAVE_VERSION) return data;
+	SDL_free(data);
+	return nullptr;
+}
+
+static void save_game(const int slot, const char *name) {
+	static uint8_t buffer[sizeof(G) + SAVE_NAME];
+	memcpy(buffer, &G, sizeof(G));
+	memset(buffer + sizeof(G), 0, SAVE_NAME);
+	SDL_strlcpy((char *)buffer + sizeof(G), name, SAVE_NAME);
+	const bool ok = SDL_SaveFile(save_path(slot), buffer, sizeof(buffer));
+	show_status(ok ? "Game saved" : "Unable to save the game");
+}
+
+static void load_game(const int slot) {
+	uint8_t *data = read_save(slot);
+	if (!data) return;
+	const struct game_t *game = (const struct game_t *)data;
+	load_scenario(clampi(game->scenario, RES_SCENARIO, RES_CUSTOM + 20), 0); // setup tiles and music
+	memcpy(&G, data, sizeof(G));
+	state.ui.gold = G.gold[ME]; state.ui.wood = G.wood[ME];
+	set_game_palette(G.tileset); // depends on the race of the player
+	state.ui.screen = SCREEN_GAME;
+	SDL_free(data);
+}
+
+// open the dialog for the save games
+static void open_saves(const int mode) {
+	const bool game = state.ui.screen == SCREEN_GAME;
+	if (game && G.humans > 1) { state.ui.menu = false; show_status("Not available with several players"); return; }
+	for (int i = 0; i < SAVE_SLOTS; i++) {
+		uint8_t *data = read_save(i);
+		state.ui.names[i][0] = 0;
+		if (data) SDL_strlcpy(state.ui.names[i], (const char *)data + sizeof(G), SAVE_NAME);
+		SDL_free(data);
+	}
+	state.ui.saves = mode; state.ui.slot = -1;
+	state.ui.saves_menu = game && state.ui.menu;
+	if (game) state.ui.menu = true; // the game is waiting
+}
+
+// close the dialog, keep_menu returns to the game menu
+static void close_saves(const bool keep_menu) {
+	if (state.ui.typing) set_typing(false);
+	state.ui.saves = SAVES_CLOSED;
+	if (state.ui.screen == SCREEN_GAME) state.ui.menu = keep_menu;
+	else state.ui.screen = SCREEN_TITLE;
+}
+
+// the dialog uses the positions of the original one, returns the hovered slot, SAVE_SLOTS for cancel or -1
+static int draw_saves(void) {
+	const int x = SAVES_X, y = SAVES_Y, race = state.ui.screen == SCREEN_GAME ? G.race[ME] : 0;
+	const bool save = state.ui.saves == SAVES_SAVE;
+	int hover = -1;
+	draw_image(RES_DIALOG_SAVES + race, x, y, false);
+	draw_text_center(RES_FONT_BIG, x + 112, y + 4, INK_WHITE, save ? dialog_text(RES_TXT_SAVE, 14) : dialog_text(RES_TXT_LOAD, 7));
+	for (int i = 0; i < SAVE_SLOTS; i++) {
+		const int sx = x + 16, sy = y + 18 + i * 15;
+		const bool over = state.input.x >= sx && state.input.y >= sy && state.input.x < sx + 192 && state.input.y < sy + 15;
+		if (over) hover = i;
+		// the slots for loading are buttons, the ones for saving are input fields of the dialog
+		if (!save) draw_image(RES_SLOT + (over && state.input.left), sx, sy, false);
+		const int ink = over && !save ? INK_YELLOW : INK_WHITE; // input fields are not highlighted
+		const char *name = state.ui.names[i][0] ? state.ui.names[i] : dialog_text(RES_TXT_SAVE, 0);
+		const bool edit = i == state.ui.slot;
+		// only the numbers of the save dialog are hotkeys
+		char line[64];
+		snprintf(line, sizeof(line), save ? "@1%d@2. %s%s" : "%d. %s%s", i + 1, edit ? state.ui.message : name, edit && state.time.tick & 8 ? "_" : "");
+		draw_text(RES_FONT_BIG, x + (save ? 22 : 26), sy + 3, ink, line);
+	}
+	if (draw_button(RES_BUTTON_SMALL, x + 82, y + 126, dialog_text(RES_TXT_LOAD, 8))) hover = SAVE_SLOTS;
+	return hover;
+}
+
+// use a slot or cancel
+static void saves_select(const int i) {
+	if (i < 0) return;
+	const bool game = state.ui.screen == SCREEN_GAME;
+	play_sound(game ? G.race[ME] : 0, SND_CLICK);
+	if (i == SAVE_SLOTS) close_saves(state.ui.saves_menu);
+	else if (state.ui.saves == SAVES_SAVE) {
+		// enter a name, the old one can be changed
+		set_typing(true);
+		SDL_strlcpy(state.ui.message, state.ui.names[i], sizeof(state.ui.message));
+		state.ui.slot = i;
+	} else if (state.ui.names[i][0]) {
+		close_saves(false);
+		load_game(i);
+	}
+}
+
+// handle a key inside of the dialog
+static void saves_key(const SDL_Keycode key) {
+	if (state.ui.slot >= 0) {
+		const size_t n = strlen(state.ui.message);
+		if (key == SDLK_BACKSPACE && n) state.ui.message[n - 1] = 0;
+		if (key == SDLK_ESCAPE) { set_typing(false); state.ui.slot = -1; }
+		if ((key == SDLK_RETURN || key == SDLK_KP_ENTER) && state.ui.message[0]) {
+			save_game(state.ui.slot, state.ui.message);
+			close_saves(false);
+		}
+		return;
+	}
+	if (state.ui.saves == SAVES_SAVE && key >= SDLK_1 && key < SDLK_1 + SAVE_SLOTS) saves_select((int)(key - SDLK_1));
+	if (key == SDLK_C || key == SDLK_ESCAPE || key == SDLK_F10) saves_select(SAVE_SLOTS);
 }
 
 // return the biggest value of an option
@@ -2918,21 +3020,21 @@ static void menu_select(const int i) {
 		}
 		if (i == 2) { state.ui.options = true; state.old_options = state.options; return; }
 		if (i == 4) { state.ui.quit = true; return; }
+		if (i == 0) { open_saves(SAVES_SAVE); return; }
+		if (i == 1) { open_saves(SAVES_LOAD); return; }
 		state.ui.menu = false;
-		if (i == 0) save_game();
-		if (i == 1) load_game();
 		if (i == 3 && G.humans > 1) show_status("Not available with several players");
 		else if (i == 3) start_scenario(G.scenario, G.race[ME]);
 		return;
 	}
 	if (state.ui.screen == SCREEN_TITLE) {
-		if (i == 0) state.ui.screen = SCREEN_TYPE;
-		if (i == 1) load_game();
+		if (i == 0 || i == 1) { state.ui.screen = SCREEN_TYPE; state.ui.loading = i == 1; }
 		if (i == 2) replay_intro();
 		if (i == 3) state.core.running = false;
 	} else if (state.ui.screen == SCREEN_TYPE) {
-		if (i == 0) state.ui.screen = SCREEN_CAMPAIGN;
-		else if (i == 4) state.ui.screen = SCREEN_TITLE;
+		if (i == 4) state.ui.screen = SCREEN_TITLE;
+		else if (state.ui.loading) { if (i == 0) open_saves(SAVES_LOAD); } // there are no save games of network games
+		else if (i == 0) state.ui.screen = SCREEN_CAMPAIGN;
 		else { state.net.message[0] = 0; open_modem(); } // every kind of connection uses the same network code
 	} else {
 		if (i == 0) start_scenario(RES_SCENARIO + 1, 1);
@@ -3571,7 +3673,7 @@ static void draw_sidebar(void) {
 
 	// status line: tool tips are more important than messages
 	const int hover = hovered_button();
-	if (state.ui.typing) draw_text(RES_FONT, VIEW_X + 4, VIDEO_HEIGHT - 8, INK_WHITE, strf("msg: %s%s", state.ui.message, state.time.tick & 8 ? "_" : ""));
+	if (state.ui.typing && !state.ui.saves) draw_text(RES_FONT, VIEW_X + 4, VIDEO_HEIGHT - 8, INK_WHITE, strf("msg: %s%s", state.ui.message, state.time.tick & 8 ? "_" : ""));
 	else if (state.ui.menu || (state.input.x < VIEW_X && state.input.y >= 187)) draw_text(RES_FONT, VIEW_X + 4, VIDEO_HEIGHT - 8, INK_WHITE, "menu (f10)");
 	else if (hover >= 0) {
 		const button_t *b = &state.ui.button[hover];
@@ -3643,7 +3745,10 @@ static void draw_screen(void) {
 			memset(state.video.pixels, nearest_color(0, 0, 0), sizeof(state.video.pixels));
 			for (int y = 0; y < state.flic.h; y++) memcpy(state.video.pixels + (state.flic.y + y) * VIDEO_WIDTH + state.flic.x, state.flic.pixels + y * state.flic.w, state.flic.w);
 			return;
-		case SCREEN_TITLE: case SCREEN_TYPE: case SCREEN_CAMPAIGN: draw_image(RES_TITLE, 0, 0, false); draw_title_menu(); break;
+		case SCREEN_TITLE: case SCREEN_TYPE: case SCREEN_CAMPAIGN:
+			draw_image(RES_TITLE, 0, 0, false);
+			if (state.ui.saves) draw_saves(); else draw_title_menu();
+			break;
 		case SCREEN_CUSTOM: draw_image(RES_TITLE, 0, 0, false); fill_rect(80, 6, 160, 134, state.video.ink[INK_BLACK]); draw_custom(); break;
 		case SCREEN_MODEM: draw_image(RES_TITLE, 0, 0, false); draw_modem(); break;
 		case SCREEN_BRIEFING: {
@@ -3656,7 +3761,8 @@ static void draw_screen(void) {
 		case SCREEN_GAME:
 			draw_map(); update_buttons(); draw_sidebar();
 			if (state.ui.menu) memset(state.video.shade, true, sizeof(state.video.shade));
-			if (state.ui.options) draw_options();
+			if (state.ui.saves) draw_saves();
+			else if (state.ui.options) draw_options();
 			else if (state.ui.menu) draw_menu();
 			break;
 	}
@@ -3803,6 +3909,7 @@ static void game_click(const bool right) {
 
 // handle a mouse button on all screens
 static void handle_click(const bool right) {
+	if (state.ui.saves) { saves_select(right ? SAVE_SLOTS : draw_saves()); return; }
 	switch (state.ui.screen) {
 		case SCREEN_FLIC: if (right || !flic_next()) end_flic(); break;
 		case SCREEN_TITLE: case SCREEN_TYPE: case SCREEN_CAMPAIGN: menu_select(draw_title_menu()); break;
@@ -3858,7 +3965,7 @@ static void handle_text(const char *text) {
 	if (!state.ui.typing) return;
 	const bool modem = state.ui.screen == SCREEN_MODEM;
 	char *line = modem ? state.options.address : state.ui.message;
-	const size_t size = modem ? sizeof(state.options.address) : sizeof(state.ui.message);
+	const size_t size = modem ? sizeof(state.options.address) : state.ui.saves ? SAVE_NAME : sizeof(state.ui.message);
 	size_t n = strlen(line);
 	for (; *text; text++) if (*text >= (modem ? 33 : 32) && *text < 127 && *text != '@' && n < size - 1) line[n++] = *text;
 	line[n] = 0;
@@ -3874,7 +3981,7 @@ static void handle_key(const SDL_Keycode key) {
 		if (key == SDLK_RETURN || key == SDLK_KP_ENTER) modem_select(MODEM_OK);
 		return;
 	}
-	if (state.ui.typing) {
+	if (state.ui.typing && !state.ui.saves) {
 		const size_t n = strlen(state.ui.message);
 		if (key == SDLK_BACKSPACE && n) state.ui.message[n - 1] = 0;
 		if (key == SDLK_ESCAPE) set_typing(false);
@@ -3902,6 +4009,7 @@ static void handle_key(const SDL_Keycode key) {
 		if (key == SDLK_X) state.core.running = false;
 		return;
 	}
+	if (state.ui.saves) { saves_key(key); return; }
 	if ((screen == SCREEN_CUSTOM || screen == SCREEN_TYPE || screen == SCREEN_CAMPAIGN) && key == SDLK_ESCAPE) { open_title(); return; }
 	if (screen == SCREEN_MODEM) {
 		if (key == SDLK_C || key == SDLK_ESCAPE) modem_select(MODEM_CANCEL);
@@ -3946,8 +4054,8 @@ static void handle_key(const SDL_Keycode key) {
 	if (key == SDLK_RETURN || key == SDLK_KP_ENTER) { set_typing(true); return; }
 	if (key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_KP_PLUS) set_speed(1);
 	if (key == SDLK_MINUS || key == SDLK_KP_MINUS) set_speed(-1);
-	if (key == SDLK_F5) save_game();
-	if (key == SDLK_F9) load_game();
+	if (key == SDLK_F5) open_saves(SAVES_SAVE);
+	if (key == SDLK_F9) open_saves(SAVES_LOAD);
 	if (key == SDLK_F8) {
 		// the mission text of the scenario may contain several lines
 		const blob_t b = res(G.scenario);
