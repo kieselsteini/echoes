@@ -527,6 +527,36 @@ static const struct { const char *name; int16_t hp, gold, wood, time; uint8_t w,
 	{ "Gold Mine", 25500, 0, 100, 150, 3, 3, 0, 0, 0, 0 },
 };
 
+// portrait, tool tip of the button creating it and the building which trains it, for all unit types
+static const struct { uint8_t icon, tip, trainer; } TYPES[T_COUNT] = {
+	{ 0, 48, T_BARRACKS }, { 1, 47, T_BARRACKS }, // Footman, Grunt
+	{ 4, 38, T_HALL }, { 5, 37, T_HALL }, // Peasant, Peon
+	{ 6, 36, T_BARRACKS }, { 7, 36, T_BARRACKS }, // Catapult, Catapult
+	{ 8, 41, T_BARRACKS }, { 9, 42, T_BARRACKS }, // Knight, Raider
+	{ 10, 40, T_BARRACKS }, { 11, 39, T_BARRACKS }, // Archer, Spearman
+	{ 2, 46, T_TOWER }, { 3, 43, T_TOWER }, // Conjurer, Warlock
+	{ 12, 44, T_CHURCH }, { 13, 45, T_CHURCH }, // Cleric, Necrolyte
+	{ 54, 0, 0 }, { 53, 0, 0 }, // Medivh, Lothar
+	{ 57, 0, 0 }, { 55, 0, 0 }, // Wounded, Griselda
+	{ 56, 0, 0 }, { 44, 0, 0 }, // Garona, Ogre
+	{ 44, 0, 0 }, { 45, 0, 0 }, // Dragon, Spider
+	{ 46, 0, 0 }, { 47, 0, 0 }, // Slime, Elemental
+	{ 48, 0, 0 }, { 49, 0, 0 }, // Scorpion, Brigand
+	{ 50, 0, 0 }, { 50, 0, 0 }, // Skeleton, Skeleton
+	{ 51, 0, 0 }, { 52, 0, 0 }, // Daemon, -
+	{ 52, 0, 0 }, { 52, 0, 0 }, // -, Elemental
+	{ 14, 21, 0 }, { 15, 21, 0 }, // Farm, Farm
+	{ 16, 22, 0 }, { 17, 22, 0 }, // Barracks, Barracks
+	{ 28, 19, 0 }, { 29, 20, 0 }, // Church, Temple
+	{ 18, 17, 0 }, { 19, 17, 0 }, // Tower, Tower
+	{ 20, 23, 0 }, { 21, 23, 0 }, // Town Hall, Town Hall
+	{ 22, 14, 0 }, { 23, 14, 0 }, // Mill, Mill
+	{ 24, 16, 0 }, { 25, 15, 0 }, // Stables, Kennel
+	{ 26, 18, 0 }, { 27, 18, 0 }, // Blacksmith, Blacksmith
+	{ 31, 0, 0 }, { 32, 0, 0 }, // Stormwind, Black Rock
+	{ 30, 0, 0 }, // Gold Mine
+};
+
 // sound resources of humans and orcs for every slot
 static const int16_t SOUNDS[2][SND_COUNT] = {
 	{
@@ -881,6 +911,11 @@ static void set_game_palette(const int tileset) {
 	setup_inks();
 }
 
+// check if the mouse is inside of an area
+static bool mouse_in(const int x, const int y, const int w, const int h) {
+	return state.input.x >= x && state.input.y >= y && state.input.x < x + w && state.input.y < y + h;
+}
+
 // limit drawing to a part of the screen
 static void set_clip(const int x, const int y, const int w, const int h) {
 	state.video.clip = (SDL_Rect){ x, y, w, h };
@@ -986,6 +1021,11 @@ static void draw_text_center(const int font, const int x, const int y, const int
 	draw_text(font, x - text_width(font, s) / 2, y, ink, s);
 }
 
+// draw a text which ends at the given position
+static void draw_text_right(const int font, const int x, const int y, const int ink, const char *s) {
+	draw_text(font, x - text_width(font, s), y, ink, s);
+}
+
 // draw a text with word wrapping, returns the used height
 static int draw_text_block(const int font, const int x, int y, const int w, const int ink, const char *s, const size_t size) {
 	const int top = y, h = rd8(res(font), 2) + 2;
@@ -1041,7 +1081,7 @@ static bool is_swamp(void) { return G.tileset == 192; }
 static void load_tiles(const int tileset) {
 	if (state.tiles.loaded == tileset) return;
 	const blob_t mega = res(tileset), mini = res(tileset + 1);
-	state.tiles.count = mini.size ? mini.size && mega.size / 8 < TILES_MAX ? (int)(mega.size / 8) : TILES_MAX : 0;
+	state.tiles.count = mini.size ? mega.size / 8 < TILES_MAX ? (int)(mega.size / 8) : TILES_MAX : 0;
 	for (int t = 0; t < state.tiles.count; t++) for (int part = 0; part < 4; part++) {
 		const uint32_t w = rd16(mega, t * 8 + part * 2);
 		const size_t data = (size_t)(w & 0xfffc) * 2;
@@ -1101,6 +1141,11 @@ static void damage_wall(const int x, const int y, const int damage) {
 		else G.tile[c] = G.ground[c];
 	}
 	connect_tiles(x, y);
+}
+
+// return the unit on a cell or nullptr
+static inline unit_t *unit_on(const int c) {
+	return G.occupied[c] ? &G.unit[G.occupied[c] - 1] : nullptr;
 }
 
 // check if the terrain is blocking
@@ -1288,9 +1333,14 @@ static void show_status(const char *text) {
 	state.ui.status_time = TICK_RATE * 3;
 }
 
+// tell the player about something which happened to one of the own units or buildings
+static void notify(const int owner, const int sound, const char *text) {
+	if (owner == ME) { play_sound(G.race[ME], sound); show_status(text); }
+}
+
 // tell the player about problems
 static bool deny(const int owner, const char *text) {
-	if (owner == ME) { show_status(text); play_sound(G.race[ME], SND_CANCEL); }
+	notify(owner, SND_CANCEL, text);
 	return false;
 }
 
@@ -1299,8 +1349,19 @@ static inline int detail(void) { return state.options.hires ? VIDEO_SCALE : 1; }
 static inline int view_w(void) { return VIEW_W * detail(); }
 static inline int view_h(void) { return VIEW_H * detail(); }
 
+// move the camera and keep it inside of the map
+static void move_camera(const int x, const int y) {
+	G.cam_x = clampi(x, 0, MAP_SIZE * TILE - view_w()); G.cam_y = clampi(y, 0, MAP_SIZE * TILE - view_h());
+}
+
 // check if a cell can be seen right now
 static bool is_visible(const int c) { return state.options.fog ? state.fog.visible[c] : is_seen(ME, c); }
+
+// return the pixels of a tile as the player knows it
+static const uint8_t *shown_tile(const int c) { return state.tiles.pixels[mini(state.options.fog ? state.fog.tile[c] : G.tile[c], TILES_MAX - 1)]; }
+
+// return the color which marks the units of a player
+static uint8_t owner_ink(const int owner) { return state.video.ink[owner == ME ? INK_GREEN : owner == NEUTRAL ? INK_YELLOW : INK_RED]; }
 
 // check if a unit or building can be seen right now
 static bool is_shown(const unit_t *u) {
@@ -1431,7 +1492,7 @@ static bool can_swap(const unit_t *u, const unit_t *other) {
 
 // find a path to an area (or to the next tree when the width is zero), returns true when the goal is reachable
 static bool find_path(unit_t *u, const int gx, const int gy, const int gw, const int gh, const int range) {
-	const int self = (int)(u - G.unit) + 1, start = cell_at(u->x, u->y);
+	const int start = cell_at(u->x, u->y);
 	int best = start, best_h = 1 << 30, found = -1, tx, ty;
 	memset(state.path.cost, 0xff, sizeof(state.path.cost));
 	memset(state.path.closed, 0, sizeof(state.path.closed));
@@ -1451,11 +1512,11 @@ static bool find_path(unit_t *u, const int gx, const int gy, const int gw, const
 			if (state.path.closed[n] || terrain_blocked(n)) continue;
 			if ((d & 1) && (terrain_blocked(cell_at(nx, y)) || terrain_blocked(cell_at(x, ny)))) continue;
 			uint32_t cost = state.path.cost[c] + (d & 1 ? 14 : 10);
-			const int o = G.occupied[n];
-			if (o && o != self) {
+			const unit_t *o = unit_on(n);
+			if (o && o != u) {
 				// moving units will be gone soon
-				if (can_swap(u, &G.unit[o - 1])) cost += 30;
-				else if (!G.unit[o - 1].moving || abs(nx - u->x) + abs(ny - u->y) < 3) continue;
+				if (can_swap(u, o)) cost += 30;
+				else if (!o->moving || abs(nx - u->x) + abs(ny - u->y) < 3) continue;
 				else cost += 20;
 			}
 			if (cost >= state.path.cost[n]) continue;
@@ -1498,8 +1559,8 @@ static int unit_walk(unit_t *u, const int gx, const int gy, const int gw, const 
 	}
 	const int d = u->path[u->path_pos], nx = u->x + DIR_X[d], ny = u->y + DIR_Y[d];
 	u->dir = (uint8_t)d;
-	const int o = on_map(nx, ny) && !terrain_blocked(cell_at(nx, ny)) ? G.occupied[cell_at(nx, ny)] : 0;
-	unit_t *friend = o && can_swap(u, &G.unit[o - 1]) ? &G.unit[o - 1] : nullptr;
+	unit_t *o = on_map(nx, ny) && !terrain_blocked(cell_at(nx, ny)) ? unit_on(cell_at(nx, ny)) : nullptr;
+	unit_t *friend = o && can_swap(u, o) ? o : nullptr;
 	if (!friend && !cell_free(nx, ny)) { u->path_len = 0; u->wait = 4 + rnd(8); return 0; }
 	occupy(u, false);
 	if (friend) {
@@ -1599,15 +1660,14 @@ static void splash_damage(const int x, const int y, const int damage, const int 
 		if (!on_map(cx, cy)) continue;
 		const int hit = cx == x && cy == y ? damage : damage / 4;
 		damage_wall(cx, cy, hit);
-		const int o = G.occupied[cell_at(cx, cy)];
-		if (!o) continue;
-		unit_t *u = &G.unit[o - 1];
+		unit_t *u = unit_on(cell_at(cx, cy));
+		if (!u) continue;
 		bool seen = false;
 		for (int i = 0; i < n; i++) seen |= done[i] == handle_of(u);
 		if (seen || (!friendly && !are_enemies(owner, u->owner))) continue;
 		done[n++] = handle_of(u);
 		// the center decides about the damage of large buildings
-		const bool center = on_map(x, y) && G.occupied[cell_at(x, y)] == o;
+		const bool center = on_map(x, y) && unit_on(cell_at(x, y)) == u;
 		damage_unit(u, center ? damage : damage / 4, owner, nullptr);
 	}
 }
@@ -1657,16 +1717,31 @@ static void update_shots(void) {
 	}
 }
 
-// spells: each race has its own version of the six spells
-static const struct { uint8_t up, tip[2], icon[2], mana; } SPELLS[6] = {
-	{ UP_SCORPION, { 24, 27 }, { 48, 45 }, 60 }, { UP_RAIN, { 25, 28 }, { 88, 92 }, 80 }, { UP_ELEMENTAL, { 26, 29 }, { 52, 51 }, 200 },
-	{ UP_HEAL, { 30, 33 }, { 85, 89 }, 40 }, { UP_SIGHT, { 31, 34 }, { 86, 90 }, 70 }, { UP_INVISIBLE, { 32, 35 }, { 87, 91 }, 100 },
+// upgrades: the building which researches them, the bit of the scenario which allows a spell (those have a single level,
+// all other upgrades have two), tool tips and the icons of the first level for both races
+static const struct { uint8_t building, bit, tip[2], icon[2]; } UPGRADES[UP_COUNT] = {
+	[UP_ARROW] = { T_MILL, 0, { 54, 52 }, { 72, 75 } },
+	[UP_SWORD] = { T_SMITH, 0, { 51, 53 }, { 64, 67 } },
+	[UP_HORSE] = { T_STABLE, 0, { 49, 50 }, { 77, 69 } },
+	[UP_SCORPION] = { T_TOWER, 18, { 57, 57 }, { 48, 45 } },
+	[UP_RAIN] = { T_TOWER, 19, { 59, 58 }, { 88, 92 } },
+	[UP_ELEMENTAL] = { T_TOWER, 20, { 60, 60 }, { 52, 51 } },
+	[UP_HEAL] = { T_CHURCH, 15, { 64, 61 }, { 85, 89 } },
+	[UP_SIGHT] = { T_CHURCH, 16, { 65, 62 }, { 86, 90 } },
+	[UP_INVISIBLE] = { T_CHURCH, 17, { 66, 63 }, { 87, 91 } },
+	[UP_SHIELD] = { T_SMITH, 0, { 55, 56 }, { 80, 83 } },
+};
+
+// spells: each race has its own version of the six spells, the icons are the ones of their upgrades
+static const struct { uint8_t up, tip[2], mana; } SPELLS[6] = {
+	{ UP_SCORPION, { 24, 27 }, 60 }, { UP_RAIN, { 25, 28 }, 80 }, { UP_ELEMENTAL, { 26, 29 }, 200 },
+	{ UP_HEAL, { 30, 33 }, 40 }, { UP_SIGHT, { 31, 34 }, 70 }, { UP_INVISIBLE, { 32, 35 }, 100 },
 };
 
 // cast a spell on a map position, returns false when nothing happened
 static bool cast_spell(unit_t *u, const int spell, const int x, const int y) {
-	const int orc = u->type & 1, o = on_map(x, y) ? G.occupied[cell_at(x, y)] : 0;
-	unit_t *t = o ? &G.unit[o - 1] : nullptr;
+	const int orc = u->type & 1;
+	unit_t *t = on_map(x, y) ? unit_on(cell_at(x, y)) : nullptr;
 	if (u->mana < SPELLS[spell].mana) return deny(u->owner, "Not enough mana to cast spell");
 	switch (spell) {
 		case 0: case 2: {
@@ -1735,33 +1810,17 @@ static bool type_allowed(const int owner, const int type) {
 	}
 }
 static bool upgrade_allowed(const int owner, const int up) {
-	const int level = G.upgrade[owner][up];
-	if (up >= UP_HEAL && up <= UP_INVISIBLE) return !level && (G.allowed & (1u << (15 + up - UP_HEAL)));
-	if (up >= UP_SCORPION && up <= UP_ELEMENTAL) return !level && (G.allowed & (1u << (18 + up - UP_SCORPION)));
-	return level < 2;
+	const int level = G.upgrade[owner][up], bit = UPGRADES[up].bit;
+	return bit ? !level && (G.allowed & (1u << bit)) : level < 2;
 }
 static int upgrade_cost(const int owner, const int up) { return 750 * (G.upgrade[owner][up] + 1); }
 
 // check if a building trains a type of unit or researches an upgrade
 static bool trains(const unit_t *u, const int type) {
-	if ((u->type & 1) != (type & 1)) return false;
-	switch (type & ~1) {
-		case T_PEASANT: return (u->type & ~1) == T_HALL;
-		case T_FOOTMAN: case T_ARCHER: case T_KNIGHT: case T_CATAPULT: return (u->type & ~1) == T_BARRACKS;
-		case T_CLERIC: return (u->type & ~1) == T_CHURCH;
-		case T_CONJURER: return (u->type & ~1) == T_TOWER;
-		default: return false;
-	}
+	return type < T_COUNT && TYPES[type].trainer && (u->type & 1) == (type & 1) && (u->type & ~1) == TYPES[type].trainer;
 }
 static bool researches(const unit_t *u, const int up) {
-	switch (u->type & ~1) {
-		case T_MILL: return up == UP_ARROW;
-		case T_SMITH: return up == UP_SWORD || up == UP_SHIELD;
-		case T_STABLE: return up == UP_HORSE;
-		case T_CHURCH: return up >= UP_HEAL && up <= UP_INVISIBLE;
-		case T_TOWER: return up >= UP_SCORPION && up <= UP_ELEMENTAL;
-		default: return false;
-	}
+	return up < UP_COUNT && (u->type & ~1) == UPGRADES[up].building;
 }
 
 // check if a worker is able to construct a type, the town hall can only be rebuilt
@@ -1814,8 +1873,9 @@ static void build_tile(const int owner, const bool wall, const int x, const int 
 	for (int d = 0; d < 8; d += 2) {
 		const int nx = x + DIR_X[d], ny = y + DIR_Y[d];
 		if (!on_map(nx, ny)) continue;
-		const int n = cell_at(nx, ny), o = G.occupied[n];
-		near |= (G.flag[n] & FLAG_ROAD) || G.wall[n] || (o && G.unit[o - 1].owner == owner && is_building(&G.unit[o - 1]));
+		const int n = cell_at(nx, ny);
+		const unit_t *o = unit_on(n);
+		near |= (G.flag[n] & FLAG_ROAD) || G.wall[n] || (o && o->owner == owner && is_building(o));
 	}
 	if (!near) { deny(owner, "You must build near your buildings"); return; }
 	if (!pay(owner, wall ? 100 : 50, 0)) return;
@@ -1861,17 +1921,17 @@ static void update_building(unit_t *u) {
 		u->home = 0; G.built[u->owner]++;
 		if (worker) { unhide(worker, u, worker->tx, worker->ty); unit_stop(worker); }
 		reveal(u->owner, u->x, u->y, UNITS[u->type].w, UNITS[u->type].h, 5);
-		if (u->owner == ME) { play_sound(G.race[ME], SND_DONE); show_status("work complete"); }
+		notify(u->owner, SND_DONE, "work complete");
 	} else if (job == JOB_TRAIN) {
 		int x, y;
 		unit_t *n = find_exit(u, u->x + 1, u->y + 8, &x, &y) ? spawn_unit(u->job_type, u->owner, x, y) : nullptr;
 		if (!n) { u->job = JOB_TRAIN; u->progress--; return; }
 		G.trained[u->owner]++;
 		reveal(u->owner, x, y, 1, 1, 5);
-		if (u->owner == ME) { play_sound(G.race[ME], SND_READY); show_status("training complete"); }
+		notify(u->owner, SND_READY, "training complete");
 	} else {
 		G.upgrade[u->owner][u->job_type]++;
-		if (u->owner == ME) { play_sound(G.race[ME], SND_DONE); show_status("work complete"); }
+		notify(u->owner, SND_DONE, "work complete");
 	}
 }
 
@@ -1910,6 +1970,16 @@ static void fell_tree(const int x, const int y) {
 	}
 }
 
+// turn a unit towards an area
+static void face_area(unit_t *u, const int x, const int y, const int w, const int h) {
+	u->dir = (uint8_t)direction(x * 2 + w - u->x * 2 - 1, y * 2 + h - u->y * 2 - 1);
+}
+
+// walk next to another unit or a building, returns like unit_walk()
+static int walk_to_unit(unit_t *u, const unit_t *t) {
+	return unit_walk(u, t->x, t->y, UNITS[t->type].w, UNITS[t->type].h, 1);
+}
+
 // harvest gold or lumber
 static void update_harvest(unit_t *u) {
 	const bool gold = u->arg == CARRY_GOLD;
@@ -1927,7 +1997,7 @@ static void update_harvest(unit_t *u) {
 		// bring everything back
 		unit_t *hall = find_unit(u, u->owner, T_HALL, MAP_SIZE * 2);
 		if (!hall) { deny(u->owner, "Town hall destroyed...cannot return"); unit_stop(u); return; }
-		const int r = unit_walk(u, hall->x, hall->y, UNITS[hall->type].w, UNITS[hall->type].h, 1);
+		const int r = walk_to_unit(u, hall);
 		if (r < 0 && ++u->cooldown > 20) { u->cooldown = 0; unit_stop(u); }
 		if (r <= 0) return;
 		u->path_len = 0; u->cooldown = 0;
@@ -1954,7 +2024,7 @@ static void update_harvest(unit_t *u) {
 			if (mine->gold <= 0) kill_unit(mine, NEUTRAL);
 			return;
 		}
-		const int r = unit_walk(u, mine->x, mine->y, UNITS[T_MINE].w, UNITS[T_MINE].h, 1);
+		const int r = walk_to_unit(u, mine);
 		if (r < 0 && ++u->cooldown > 20) { u->cooldown = 0; unit_stop(u); }
 		if (r <= 0) return;
 		occupy(u, false);
@@ -2005,10 +2075,10 @@ static void update_build(unit_t *u) {
 static void update_repair(unit_t *u) {
 	unit_t *t = unit_of(u->target);
 	if (!t || !is_building(t) || t->hp >= max_hp(t) || t->job == JOB_SITE) { unit_stop(u); return; }
-	const int r = unit_walk(u, t->x, t->y, UNITS[t->type].w, UNITS[t->type].h, 1);
+	const int r = walk_to_unit(u, t);
 	if (r < 0) unit_stop(u);
 	if (r <= 0) return;
-	u->dir = (uint8_t)direction(t->x * 2 + UNITS[t->type].w - u->x * 2 - 1, t->y * 2 + UNITS[t->type].h - u->y * 2 - 1);
+	face_area(u, t->x, t->y, UNITS[t->type].w, UNITS[t->type].h);
 	u->anim++;
 	if (++u->timer % 10) return;
 	if (u->timer % 40 == 0) {
@@ -2030,7 +2100,7 @@ static bool update_attack(unit_t *u, unit_t *target, const int tx, const int ty)
 	if (r < 0) return ++u->arg < 10;
 	if (r == 0) return true;
 	u->arg = 0;
-	u->dir = (uint8_t)direction(x * 2 + w - u->x * 2 - 1, y * 2 + h - u->y * 2 - 1);
+	face_area(u, x, y, w, h);
 	if (u->cooldown > 0) { u->cooldown--; return true; }
 	if (++u->timer == 12) strike(u, target, tx, ty);
 	if (u->timer >= 20) {
@@ -2271,8 +2341,8 @@ static bool ai_find_place(const int owner, const unit_t *hall, const int type, i
 		bool ok = true;
 		for (int cy = y - 1; cy <= y + UNITS[type].h && ok; cy++) for (int cx = x - 1; cx <= x + UNITS[type].w; cx++) {
 			if (!on_map(cx, cy)) continue;
-			const int o = G.occupied[cell_at(cx, cy)];
-			if (terrain_blocked(cell_at(cx, cy)) || (o && is_building(&G.unit[o - 1]))) { ok = false; break; }
+			const unit_t *o = unit_on(cell_at(cx, cy));
+			if (terrain_blocked(cell_at(cx, cy)) || (o && is_building(o))) { ok = false; break; }
 		}
 		if (ok) { *px = x; *py = y; return true; }
 	}
@@ -2320,8 +2390,8 @@ static bool ai_find_rally(const unit_t *base, const unit_t *goal, int *px, int *
 	for (int step = mini(8, len / 2); step > 3; step--) {
 		const int x = base->x + dx * step / len, y = base->y + dy * step / len;
 		if (!on_map(x, y) || terrain_blocked(cell_at(x, y))) continue;
-		const int o = G.occupied[cell_at(x, y)];
-		if (o && is_building(&G.unit[o - 1])) continue;
+		const unit_t *o = unit_on(cell_at(x, y));
+		if (o && is_building(o)) continue;
 		*px = x; *py = y;
 		return true;
 	}
@@ -2552,8 +2622,7 @@ static void load_setup(const setup_t *setup) {
 		if (u->owner == ME && (!home || (u->type & ~1) == T_HALL)) home = u;
 	}
 	if (custom && home) { G.cam_x = home->x * TILE - VIEW_W / 2; G.cam_y = home->y * TILE - VIEW_H / 2; }
-	G.cam_x = clampi(G.cam_x - (view_w() - VIEW_W) / 2, 0, MAP_SIZE * TILE - view_w());
-	G.cam_y = clampi(G.cam_y - (view_h() - VIEW_H) / 2, 0, MAP_SIZE * TILE - view_h());
+	move_camera(G.cam_x - (view_w() - VIEW_W) / 2, G.cam_y - (view_h() - VIEW_H) / 2);
 	memset(state.ui.select, 0, sizeof(state.ui.select));
 	state.ui.page = state.ui.action = 0; state.ui.menu = state.ui.typing = false; state.ui.saves = SAVES_CLOSED; memset(&state.fog, 0, sizeof(state.fog)); state.ui.status[0] = 0; state.ui.help_time = 0;
 	state.ui.gold = G.gold[ME]; state.ui.wood = G.wood[ME];
@@ -2807,30 +2876,29 @@ static void open_modem(void) {
 	NET_FreeLocalAddresses(list);
 }
 
+// play the end of the campaign and return to the title screen, custom games don't have one
+static void play_finale(const bool campaign) {
+	state.flic.count = 0;
+	if (campaign) flic_queue(G.race[ME] ? "OFINALE.WAR" : "HFINALE.WAR");
+	start_flics(SCREEN_TITLE);
+}
+
 // continue after the result screen
 static void next_scenario(void) {
 	if (G.humans > 1) { state.net.message[0] = 0; open_modem(); return; }
 	if (!state.ui.won) { start_scenario(G.scenario, G.race[ME]); return; }
 	if (G.next >= RES_SCENARIO) { start_scenario(G.next, 0); return; }
-	const bool campaign = mission_number() >= 0;
-	state.flic.count = 0;
-	if (campaign) flic_queue(G.race[ME] ? "OFINALE.WAR" : "HFINALE.WAR");
-	start_flics(SCREEN_TITLE);
+	play_finale(mission_number() >= 0);
 }
 
 // draw a button and check if the mouse is above it
 static bool draw_button(const int image, const int x, const int y, const char *label) {
 	const blob_t b = res(image);
 	const int w = rd16(b, 0), h = rd16(b, 2);
-	const bool hover = state.input.x >= x && state.input.y >= y && state.input.x < x + w && state.input.y < y + h;
+	const bool hover = mouse_in(x, y, w, h);
 	draw_image(image + (hover && state.input.left), x, y, false); // the second image is a pressed button
 	draw_text_center(RES_FONT_BIG, x + w / 2, y + 3, hover ? INK_YELLOW : INK_WHITE, label);
 	return hover;
-}
-
-// move the camera and keep it inside of the map
-static void move_camera(const int x, const int y) {
-	G.cam_x = clampi(x, 0, MAP_SIZE * TILE - view_w()); G.cam_y = clampi(y, 0, MAP_SIZE * TILE - view_h());
 }
 
 // switch the resolution of the map, the center of the view does not move
@@ -2841,13 +2909,18 @@ static void set_hires(const bool hires) {
 	move_camera(x - view_w() / 2, y - view_h() / 2);
 }
 
-// return the file of a save slot, empty when there is no preferences directory
-static const char *save_path(const int slot) {
+// return a file of the preferences directory, empty when there is none
+static const char *pref_path(const char *name) {
+	static char path[1024]; // strf() can't be used here, the name could be inside of its buffer
 	char *folder = SDL_GetPrefPath("echoes", "war1");
-	const char *path = folder ? strf("%ssave%d.dat", folder, slot + 1) : "";
+	path[0] = 0;
+	if (folder) SDL_snprintf(path, sizeof(path), "%s%s", folder, name);
 	SDL_free(folder);
 	return path;
 }
+
+// return the file of a save slot
+static const char *save_path(const int slot) { return pref_path(strf("save%d.dat", slot + 1)); }
 
 // return the content of a save slot or nothing, the name is stored behind the game
 static uint8_t *read_save(const int slot) {
@@ -2912,7 +2985,7 @@ static int draw_saves(void) {
 	draw_text_center(RES_FONT_BIG, x + 112, y + 4, INK_WHITE, save ? dialog_text(RES_TXT_SAVE, 14) : dialog_text(RES_TXT_LOAD, 7));
 	for (int i = 0; i < SAVE_SLOTS; i++) {
 		const int sx = x + 16, sy = y + 18 + i * 15;
-		const bool over = state.input.x >= sx && state.input.y >= sy && state.input.x < sx + 192 && state.input.y < sy + 15;
+		const bool over = mouse_in(sx, sy, 192, 15);
 		if (over) hover = i;
 		// the slots for loading are buttons, the ones for saving are input fields of the dialog
 		if (!save) draw_image(RES_SLOT + (over && state.input.left), sx, sy, false);
@@ -2945,13 +3018,16 @@ static void saves_select(const int i) {
 	}
 }
 
+// both enter keys are doing the same
+static bool is_enter(const SDL_Keycode key) { return key == SDLK_RETURN || key == SDLK_KP_ENTER; }
+
 // handle a key inside of the dialog
 static void saves_key(const SDL_Keycode key) {
 	if (state.ui.slot >= 0) {
 		const size_t n = strlen(state.ui.message);
 		if (key == SDLK_BACKSPACE && n) state.ui.message[n - 1] = 0;
 		if (key == SDLK_ESCAPE) { set_typing(false); state.ui.slot = -1; }
-		if ((key == SDLK_RETURN || key == SDLK_KP_ENTER) && state.ui.message[0]) {
+		if (is_enter(key) && state.ui.message[0]) {
 			save_game(state.ui.slot, state.ui.message);
 			close_saves(false);
 		}
@@ -2969,10 +3045,8 @@ static int option_max(const int i) {
 
 // read or write the options
 static void load_options(void) {
-	char *path = SDL_GetPrefPath("echoes", "war1");
 	size_t size = 0;
-	struct options_t *o = path ? SDL_LoadFile(strf("%soptions.dat", path), &size) : nullptr;
-	SDL_free(path);
+	struct options_t *o = SDL_LoadFile(pref_path("options.dat"), &size);
 	if (o && size >= offsetof(struct options_t, address)) {
 		for (int i = 0; i < OPT_COUNT; i++) state.options.value[i] = clampi(o->value[i], 0, option_max(i));
 		state.options.mute_music = o->mute_music; state.options.mute_sound = o->mute_sound;
@@ -2983,9 +3057,7 @@ static void load_options(void) {
 	SDL_free(o);
 }
 static void save_options(void) {
-	char *path = SDL_GetPrefPath("echoes", "war1");
-	if (path) SDL_SaveFile(strf("%soptions.dat", path), &state.options, sizeof(state.options));
-	SDL_free(path);
+	SDL_SaveFile(pref_path("options.dat"), &state.options, sizeof(state.options));
 }
 
 // change one of the options
@@ -3014,6 +3086,16 @@ static void set_speed(const int step) {
 	show_status(option_text(OPT_SPEED));
 }
 
+// draw the left and right arrow of a dialog row, the hovered one is returned in hover
+static void draw_arrows(const int row, const int left, const int right, const int y, int *hover) {
+	for (int k = 0; k < 2; k++) {
+		const int x = k ? right : left;
+		const bool inside = mouse_in(x, y, 15, 15);
+		if (inside) *hover = row * 2 + k;
+		draw_image((k ? RES_ARROW_RIGHT : RES_ARROW_LEFT) + (inside && state.input.left), x, y, false);
+	}
+}
+
 // the options dialog uses the positions of the original one, returns the hovered control:
 // left and right arrow of every option, OPT_OK or OPT_CANCEL
 static int draw_options(void) {
@@ -3024,13 +3106,8 @@ static int draw_options(void) {
 	for (int i = 0; i < OPT_COUNT; i++) {
 		const int row = y + 19 + i * 18;
 		const char *label = dialog_text(RES_TXT_OPTIONS, 1 + i);
-		draw_text(RES_FONT_BIG, x + 74 - text_width(RES_FONT_BIG, label), row + 4, INK_WHITE, label);
-		for (int k = 0; k < 2; k++) {
-			const int ax = x + (k ? 133 : 75);
-			const bool inside = state.input.x >= ax && state.input.x < ax + 15 && state.input.y >= row && state.input.y < row + 15;
-			if (inside) hover = i * 2 + k;
-			draw_image((k ? RES_ARROW_RIGHT : RES_ARROW_LEFT) + (inside && state.input.left), ax, row, false);
-		}
+		draw_text_right(RES_FONT_BIG, x + 74, row + 4, INK_WHITE, label);
+		draw_arrows(i, x + 75, x + 133, row, &hover);
 		draw_text_center(RES_FONT_BIG, x + 112, row + 4, INK_WHITE, option_text(i));
 	}
 	if (draw_button(RES_BUTTON_SMALL, x + 17, y + 113, dialog_text(RES_TXT_OPTIONS, 6))) hover = OPT_OK;
@@ -3168,13 +3245,13 @@ static int draw_custom(void) {
 	draw_text_center(RES_FONT_BIG, VIDEO_WIDTH / 2, 14, INK_WHITE, dialog_text(RES_TXT_CAMPAIGN, 3));
 	for (int i = 0; i < 2; i++) {
 		const int x = 110 + i * 60;
-		if (state.input.x >= x && state.input.x < x + 45 && state.input.y >= 28 && state.input.y < 40) hover = 100 + i;
+		if (mouse_in(x, 28, 45, 12)) hover = 100 + i;
 		if (state.ui.race == i) draw_rect(x - 4, 28, 45, 12, state.video.ink[INK_YELLOW]);
 		draw_text(RES_FONT, x, 31, hover == 100 + i ? INK_YELLOW : INK_WHITE, dialog_text(RES_TXT_RACE, 3 + i));
 	}
 	for (int i = 0; i < 21; i++) {
 		const int x = 88 + (i / 7) * 46, y = 46 + (i % 7) * 13;
-		if (state.input.x >= x && state.input.x < x + 46 && state.input.y >= y - 3 && state.input.y < y + 10) hover = i;
+		if (mouse_in(x, y - 3, 46, 13)) hover = i;
 		draw_text(RES_FONT, x, y, hover == i ? INK_YELLOW : INK_WHITE, dialog_text(RES_TXT_MAPS, 11 + i));
 	}
 	return hover;
@@ -3367,13 +3444,8 @@ static int draw_modem(void) {
 	// the map is selected by the waiting player
 	for (int i = 0; i < (state.net.answer ? MODEM_ROWS : MODEM_MAP); i++) {
 		const int row = y + 22 + i * 19;
-		draw_text(RES_FONT, 80 - text_width(RES_FONT, rows[i][0]), row + 4, INK_WHITE, rows[i][0]);
-		for (int k = 0; k < 2; k++) {
-			const int x = k ? 153 : 83;
-			const bool inside = state.input.x >= x && state.input.x < x + 15 && state.input.y >= row && state.input.y < row + 15;
-			if (inside) hover = i * 2 + k;
-			draw_image((k ? RES_ARROW_RIGHT : RES_ARROW_LEFT) + (inside && state.input.left), x, row, false);
-		}
+		draw_text_right(RES_FONT, 80, row + 4, INK_WHITE, rows[i][0]);
+		draw_arrows(i, 83, 153, row, &hover);
 		draw_text_center(RES_FONT, 126, row + 4, INK_WHITE, rows[i][1]);
 	}
 	draw_text_block(RES_FONT, 27, y + 80, 178, INK_YELLOW, state.net.message, strlen(state.net.message));
@@ -3385,7 +3457,7 @@ static int draw_modem(void) {
 	if (draw_button(RES_BUTTON_SMALL, 27, y + 102, dialog_text(RES_TXT_MODEM, 9))) hover = MODEM_PHONE;
 	fill_rect(85, y + 102, 208, 15, state.video.ink[INK_BLACK]);
 	draw_rect(85, y + 102, 208, 15, state.video.ink[state.ui.typing ? INK_YELLOW : INK_WHITE]);
-	if (state.input.x >= 85 && state.input.x < 293 && state.input.y >= y + 102 && state.input.y < y + 117) hover = MODEM_PHONE;
+	if (mouse_in(85, y + 102, 208, 15)) hover = MODEM_PHONE;
 	const char *text = state.options.address;
 	while (text_width(RES_FONT, text) > 192) text++;
 	draw_text(RES_FONT, 89, y + 107, INK_WHITE, strf("%s%s", text, state.ui.typing && state.time.tick & 8 ? "_" : ""));
@@ -3506,7 +3578,7 @@ static void draw_unit(const unit_t *u) {
 			x + w / 2, y + h / 2 - 8, false, false, false);
 	}
 	if (u->shield > 0) draw_rect(x - 1, y - 1, w + 2, h + 2, state.video.ink[INK_RED]);
-	if (is_selected(u)) draw_rect(x, y, w, h, state.video.ink[u->owner == ME ? INK_GREEN : u->owner == NEUTRAL ? INK_YELLOW : INK_RED]);
+	if (is_selected(u)) draw_rect(x, y, w, h, owner_ink(u->owner));
 }
 
 // draw all projectiles and effects
@@ -3536,7 +3608,7 @@ static bool placing(int *w, int *h) {
 // check if the mouse is inside of the map view and return the tile
 static bool mouse_tile(int *x, int *y) {
 	*x = ((state.input.x - VIEW_X) * detail() + G.cam_x) / TILE; *y = ((state.input.y - VIEW_Y) * detail() + G.cam_y) / TILE;
-	return state.input.x >= VIEW_X && state.input.y >= VIEW_Y && state.input.x < VIEW_X + VIEW_W && state.input.y < VIEW_Y + VIEW_H;
+	return mouse_in(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
 }
 
 // darken everything outside of the view, the border between the cells is smooth
@@ -3569,7 +3641,7 @@ static void draw_map(void) {
 	for (int y = first_y; y <= first_y + view_h() / TILE; y++) for (int x = first_x; x <= first_x + view_w() / TILE; x++) {
 		if (!on_map(x, y)) continue;
 		const int c = cell_at(x, y);
-		const uint8_t *tile = state.tiles.pixels[mini(state.options.fog ? state.fog.tile[c] : G.tile[c], TILES_MAX - 1)];
+		const uint8_t *tile = shown_tile(c);
 		const int px = left + x * TILE - G.cam_x, py = top + y * TILE - G.cam_y;
 		for (int i = 0; i < TILE * TILE; i++) pset(px + i % TILE, py + i / TILE, tile[i]);
 	}
@@ -3624,14 +3696,14 @@ static void draw_minimap(void) {
 	for (int y = 0; y < MAP_SIZE; y++) for (int x = 0; x < MAP_SIZE; x++) {
 		const int c = cell_at(x, y);
 		const bool fog = state.options.fog && !state.fog.visible[c];
-		uint8_t color = is_seen(ME, c) ? state.tiles.pixels[mini(state.options.fog ? state.fog.tile[c] : G.tile[c], TILES_MAX - 1)][8 * TILE + 8] : 0;
-		const unit_t *u = is_seen(ME, c) && G.occupied[c] ? &G.unit[G.occupied[c] - 1] : nullptr;
+		uint8_t color = is_seen(ME, c) ? shown_tile(c)[8 * TILE + 8] : 0;
+		const unit_t *u = is_seen(ME, c) ? unit_on(c) : nullptr;
 		bool dark = fog;
 		if (fog) {
 			const int i = remembered_at(x, y);
 			u = i < 0 ? nullptr : &state.fog.memory[i];
 		}
-		if (u) { color = state.video.ink[u->owner == ME ? INK_GREEN : u->owner == NEUTRAL ? INK_YELLOW : INK_RED]; dark = false; }
+		if (u) { color = owner_ink(u->owner); dark = false; }
 		pset(MINI_X + x, MINI_Y + y, color);
 		if (dark) for (int v = 0; v < VIDEO_SCALE; v++) for (int k = 0; k < VIDEO_SCALE; k++)
 			state.video.shade[((MINI_Y + y) * VIDEO_SCALE + v) * VIDEO_WIDTH * VIDEO_SCALE + (MINI_X + x) * VIDEO_SCALE + k] = SHADE_RED + FOG_LEVELS;
@@ -3641,39 +3713,20 @@ static void draw_minimap(void) {
 	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
 }
 
-// return the portrait of a unit type
-static int unit_icon(const int type) {
-	static const uint8_t icon[T_COUNT] = {
-		0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 2, 3, 12, 13, 54, 53, 57, 55, 56, 44, 44, 45, 46, 47, 48, 49, 50, 50, 51, 52, 52, 52,
-		14, 15, 16, 17, 28, 29, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 31, 32, 30,
-	};
-	return icon[type];
-}
-
-// return the tool tip for creating a unit type
-static int unit_tip(const int type) {
-	static const uint8_t tip[T_CASTLE] = {
-		48, 47, 38, 37, 36, 36, 41, 42, 40, 39, 46, 43, 44, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		21, 21, 22, 22, 19, 20, 17, 17, 23, 23, 14, 14, 16, 15, 18, 18,
-	};
-	return type < T_CASTLE ? tip[type] : 0;
-}
-
 // fill the buttons for the current selection
 static void update_buttons(void) {
-	static const uint8_t up_tip[UP_COUNT][2] = { { 54, 52 }, { 51, 53 }, { 49, 50 }, { 57, 57 }, { 59, 58 }, { 60, 60 }, { 64, 61 }, { 65, 62 }, { 66, 63 }, { 55, 56 } };
 	button_t *b = state.ui.button; int n = 0;
 	memset(b, 0, sizeof(state.ui.button));
 	const unit_t *u = selected_unit();
 	#define ADD(a, v, i, t) do { if (n < BUTTONS_MAX) b[n++] = (button_t){ .action = (a), .arg = (uint8_t)(v), .icon = (uint8_t)(i), .tip = (uint8_t)(t), .enabled = 1 }; } while (0)
-	if (state.ui.action && state.ui.action != ACT_NONE) ADD(ACT_CANCEL, 0, 40, 0);
+	if (state.ui.action) ADD(ACT_CANCEL, 0, 40, 0);
 	else if (u && u->owner == ME) {
 		const int race = u->type & 1, kind = u->type & ~1;
 		if (is_building(u)) {
 			if (u->job) ADD(ACT_CANCEL, 0, 40, u->job == JOB_SITE ? 1 : u->job == JOB_TRAIN ? 2 : 3);
 			else {
 				static const uint8_t troops[] = { T_FOOTMAN, T_ARCHER, T_KNIGHT, T_CATAPULT, T_CLERIC, T_CONJURER };
-				#define TRAIN(t) do { if (trains(u, (t) + race) && type_allowed(ME, (t) + race)) ADD(ACT_TRAIN, (t) + race, unit_icon((t) + race), unit_tip((t) + race)); } while (0)
+				#define TRAIN(t) do { if (trains(u, (t) + race) && type_allowed(ME, (t) + race)) ADD(ACT_TRAIN, (t) + race, TYPES[(t) + race].icon, TYPES[(t) + race].tip); } while (0)
 				TRAIN(T_PEASANT);
 				if (kind == T_HALL) {
 					if (!is_dungeon() && (G.allowed & (1u << 21))) ADD(ACT_ROAD, 0, 42, 13);
@@ -3682,22 +3735,14 @@ static void update_buttons(void) {
 				for (size_t i = 0; i < sizeof(troops); i++) TRAIN(troops[i]);
 				#undef TRAIN
 				for (int up = 0; up < UP_COUNT; up++) {
-					const int level = G.upgrade[ME][up];
-					if (!researches(u, up) || !upgrade_allowed(ME, up)) continue;
-					int icon = 0;
-					if (up == UP_ARROW) icon = 72 + race * 3 + level;
-					else if (up == UP_SWORD) icon = 64 + race * 3 + level;
-					else if (up == UP_SHIELD) icon = 80 + race * 3 + level;
-					else if (up == UP_HORSE) icon = race ? 69 + level : 77 + level;
-					else for (int i = 0; i < 6; i++) if (SPELLS[i].up == up) icon = SPELLS[i].icon[race];
-					ADD(ACT_RESEARCH, up, icon, up_tip[up][race]);
+					if (researches(u, up) && upgrade_allowed(ME, up)) ADD(ACT_RESEARCH, up, UPGRADES[up].icon[race] + G.upgrade[ME][up], UPGRADES[up].tip[race]);
 				}
 			}
 		} else if (is_worker(u) && state.ui.page) {
 			static const uint8_t basic[] = { T_FARM, T_BARRACKS, T_MILL, T_HALL }, advanced[] = { T_SMITH, T_CHURCH, T_STABLE, T_TOWER };
 			for (int i = 0; i < 4; i++) {
 				const int type = (state.ui.page == 1 ? basic : advanced)[i] + race;
-				if (constructs(u, type)) ADD(ACT_BUILD, type, unit_icon(type), unit_tip(type));
+				if (constructs(u, type)) ADD(ACT_BUILD, type, TYPES[type].icon, TYPES[type].tip);
 			}
 			ADD(ACT_CANCEL, 0, 40, 0);
 		} else {
@@ -3710,7 +3755,7 @@ static void update_buttons(void) {
 				ADD(ACT_ADVANCED, 0, 38, 10);
 			} else {
 				ADD(ACT_ATTACK, 0, kind == T_ARCHER ? 71 + race * 3 : 63 + race * 3, 4);
-				for (int i = 0; i < 6; i++) if (knows_spell(u, i)) ADD(ACT_SPELL, i, SPELLS[i].icon[race], SPELLS[i].tip[race]);
+				for (int i = 0; i < 6; i++) if (knows_spell(u, i)) ADD(ACT_SPELL, i, UPGRADES[SPELLS[i].up].icon[race], SPELLS[i].tip[race]);
 			}
 		}
 	}
@@ -3731,8 +3776,8 @@ static SDL_Rect button_rect(const int i) {
 // return the sidebar button below the mouse
 static int hovered_button(void) {
 	for (int i = 0; i < BUTTONS_MAX; i++) {
-		const SDL_Rect r = button_rect(i); const SDL_Point p = { state.input.x, state.input.y };
-		if (state.ui.button[i].action && SDL_PointInRect(&p, &r)) return i;
+		const SDL_Rect r = button_rect(i);
+		if (state.ui.button[i].action && mouse_in(r.x, r.y, r.w, r.h)) return i;
 	}
 	return -1;
 }
@@ -3771,6 +3816,9 @@ static void draw_unit_icon(const int x, const int y) {
 	}
 }
 
+// the menu is opened with the lower left corner of the screen
+static bool on_menu_button(void) { return mouse_in(0, 187, VIEW_X, VIDEO_HEIGHT - 187); }
+
 // draw the sidebar with the current selection
 static void draw_sidebar(void) {
 	const int race = G.race[ME];
@@ -3782,12 +3830,9 @@ static void draw_sidebar(void) {
 	draw_minimap();
 
 	// resources
-	const char *wood = strf("%d", state.ui.wood);
-	draw_text(RES_FONT, VIEW_X + 100 - text_width(RES_FONT, wood), 2, INK_WHITE, wood);
-	const char *gold = strf("%d", state.ui.gold);
-	draw_text(RES_FONT, VIEW_X + 200 - text_width(RES_FONT, gold), 2, INK_WHITE, gold);
-	const char *food = strf("%d/%d", food_usage(ME), food_supply(ME));
-	draw_text(RES_FONT, VIEW_X + 38 - text_width(RES_FONT, food), 2, INK_WHITE, food);
+	draw_text_right(RES_FONT, VIEW_X + 100, 2, INK_WHITE, strf("%d", state.ui.wood));
+	draw_text_right(RES_FONT, VIEW_X + 200, 2, INK_WHITE, strf("%d", state.ui.gold));
+	draw_text_right(RES_FONT, VIEW_X + 38, 2, INK_WHITE, strf("%d/%d", food_usage(ME), food_supply(ME)));
 	draw_unit_icon(VIEW_X + 40, 0);
 
 	// selected units, the images contain frames for up to four units
@@ -3800,7 +3845,7 @@ static void draw_sidebar(void) {
 		const bool own = u->owner == ME, job = own && u->job;
 		const int frame = job ? 2 : own && is_caster(u->type) ? 1 : 0;
 		draw_sprite(info, frame, x + 33, y + 23, false, false, false);
-		draw_sprite(RES_SPR_ICONS, unit_icon(u->type), x + 17, y + 13, false, false, false);
+		draw_sprite(RES_SPR_ICONS, TYPES[u->type].icon, x + 17, y + 13, false, false, false);
 		if (u->type != T_MINE) draw_bar(x + 35, y + 20, 27, 3, u->hp, max_hp(u));
 		if (frame == 1) draw_bar(x + 35, y + 9, 27, 3, u->mana, 255);
 		draw_text(RES_FONT, x + 3, y + 26, INK_WHITE, UNITS[u->type].name);
@@ -3810,7 +3855,7 @@ static void draw_sidebar(void) {
 		} else if (u->type == T_MINE) draw_text(RES_FONT, x + 3, y + 36, INK_YELLOW, strf("%d", u->gold));
 	} else if (n > 1) {
 		draw_sprite(info, 1 + n, x + 33, y + 23, false, false, false);
-		for (int i = 0; i < n; i++) draw_sprite(RES_SPR_ICONS, unit_icon(list[i]->type), x + 15 + (i & 1) * 34, y + 10 + (i >> 1) * 22, false, false, false);
+		for (int i = 0; i < n; i++) draw_sprite(RES_SPR_ICONS, TYPES[list[i]->type].icon, x + 15 + (i & 1) * 34, y + 10 + (i >> 1) * 22, false, false, false);
 		draw_sprite(info, 4 + n, x + 33, y + 23, false, false, false); // borders of the health bars
 		for (int i = 0; i < n; i++) draw_bar(x + 2 + (i & 1) * 34, y + 17 + (i >> 1) * 22, 27, 3, list[i]->hp, max_hp(list[i]));
 	}
@@ -3934,8 +3979,8 @@ static void draw_screen(void) {
 // return the unit on a tile
 static unit_t *unit_at(const int x, const int y) {
 	if (!on_map(x, y) || !is_seen(ME, cell_at(x, y))) return nullptr;
-	const int o = G.occupied[cell_at(x, y)];
-	if (o && is_shown(&G.unit[o - 1])) return &G.unit[o - 1];
+	unit_t *o = unit_on(cell_at(x, y));
+	if (o && is_shown(o)) return o;
 	if (!state.options.fog) return nullptr;
 	const int i = remembered_at(x, y);
 	return i >= 0 && is_standing(i) ? &G.unit[i] : nullptr;
@@ -4014,6 +4059,11 @@ static void select_area(const int x1, const int y1, const int x2, const int y2) 
 	acknowledge(false);
 }
 
+// forget the command waiting for a target and leave the sub menu
+static void cancel_action(void) {
+	state.ui.action = ACT_NONE; state.ui.page = 0;
+}
+
 // execute a sidebar button
 static void press_button(const int i) {
 	if (i < 0 || !state.ui.button[i].action) return;
@@ -4037,10 +4087,10 @@ static void press_button(const int i) {
 static void game_click(const bool right) {
 	int x, y;
 	const bool inside = mouse_tile(&x, &y);
-	const bool minimap = state.input.x >= MINI_X && state.input.y >= MINI_Y && state.input.x < MINI_X + MAP_SIZE && state.input.y < MINI_Y + MAP_SIZE;
+	const bool minimap = mouse_in(MINI_X, MINI_Y, MAP_SIZE, MAP_SIZE);
 	if (minimap) { x = state.input.x - MINI_X; y = state.input.y - MINI_Y; }
 	if (right) {
-		if (state.ui.action || state.ui.page) { state.ui.action = ACT_NONE; state.ui.page = 0; }
+		if (state.ui.action || state.ui.page) cancel_action();
 		else if (inside || minimap) smart_order(x, y);
 		return;
 	}
@@ -4052,12 +4102,12 @@ static void game_click(const bool right) {
 			if (error) { deny(ME, error); return; }
 		}
 		order_selection(action, state.ui.arg, x, y);
-		state.ui.action = ACT_NONE; state.ui.page = 0;
+		cancel_action();
 		return;
 	}
 	if (inside) { state.ui.dragging = true; state.ui.drag_x = state.input.x; state.ui.drag_y = state.input.y; return; }
 	if (minimap) { state.ui.mini = true; return; }
-	if (state.input.x < VIEW_X && state.input.y >= 187) { open_menu(); play_sound(G.race[ME], SND_CLICK); return; }
+	if (on_menu_button()) { open_menu(); play_sound(G.race[ME], SND_CLICK); return; }
 	update_buttons();
 	press_button(hovered_button());
 }
@@ -4101,9 +4151,7 @@ static bool run_cheat(const char *text) {
 	else if (!SDL_strcasecmp(text, "crushing defeat")) finish_mission(false);
 	else if (!SDL_strcasecmp(text, "ides of march")) {
 		stop_sounds();
-		state.flic.count = 0;
-		flic_queue(G.race[ME] ? "OFINALE.WAR" : "HFINALE.WAR");
-		start_flics(SCREEN_TITLE);
+		play_finale(true);
 	} else {
 		// jump to a mission: the name of the race and a number
 		const bool orc = !SDL_strncasecmp(text, "orc ", 4), human = !SDL_strncasecmp(text, "human ", 6);
@@ -4133,14 +4181,14 @@ static void handle_key(const SDL_Keycode key) {
 		if (key == SDLK_BACKSPACE && n) state.options.address[n - 1] = 0;
 		if (key == SDLK_V && (SDL_GetModState() & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) { char *text = SDL_GetClipboardText(); if (text) handle_text(text); SDL_free(text); }
 		if (key == SDLK_ESCAPE) set_typing(false);
-		if (key == SDLK_RETURN || key == SDLK_KP_ENTER) modem_select(MODEM_OK);
+		if (is_enter(key)) modem_select(MODEM_OK);
 		return;
 	}
 	if (state.ui.typing && !state.ui.saves) {
 		const size_t n = strlen(state.ui.message);
 		if (key == SDLK_BACKSPACE && n) state.ui.message[n - 1] = 0;
 		if (key == SDLK_ESCAPE) set_typing(false);
-		if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+		if (is_enter(key)) {
 			char text[sizeof(state.ui.message)];
 			size_t k = 0;
 			// ignore superfluous spaces
@@ -4169,15 +4217,15 @@ static void handle_key(const SDL_Keycode key) {
 	if (screen == SCREEN_MODEM) {
 		if (key == SDLK_C || key == SDLK_ESCAPE) modem_select(MODEM_CANCEL);
 		else if (state.net.status != LINK_OFF) return;
-		else if (key == SDLK_O || key == SDLK_RETURN || key == SDLK_KP_ENTER) modem_select(MODEM_OK);
+		else if (key == SDLK_O || is_enter(key)) modem_select(MODEM_OK);
 		else if (key == SDLK_D) modem_select(MODEM_MODE * 2 + 1);
 		else if (key == SDLK_R) modem_select(MODEM_RACE * 2 + 1);
 		else if (key == SDLK_M && state.net.answer) modem_select(MODEM_MAP * 2 + 1);
 		else if (key == SDLK_P && !state.net.answer) modem_select(MODEM_PHONE);
 		return;
 	}
-	if (screen == SCREEN_FLIC && (key == SDLK_ESCAPE || key == SDLK_SPACE || key == SDLK_RETURN)) { end_flic(); return; }
-	if ((screen == SCREEN_BRIEFING || screen == SCREEN_RESULT) && (key == SDLK_ESCAPE || key == SDLK_SPACE || key == SDLK_RETURN)) { handle_click(false); return; }
+	if (screen == SCREEN_FLIC && (key == SDLK_ESCAPE || key == SDLK_SPACE || is_enter(key))) { end_flic(); return; }
+	if ((screen == SCREEN_BRIEFING || screen == SCREEN_RESULT) && (key == SDLK_ESCAPE || key == SDLK_SPACE || is_enter(key))) { handle_click(false); return; }
 
 	if (state.ui.options) {
 		if (key == SDLK_G) change_option(OPT_SPEED, 1, true);
@@ -4187,7 +4235,7 @@ static void handle_key(const SDL_Keycode key) {
 		if (key == SDLK_K) change_option(OPT_KEYS, 1, true);
 		if (key == SDLK_H) options_select(OPT_HIRES);
 		if (key == SDLK_F) options_select(OPT_FOG);
-		if (key == SDLK_O || key == SDLK_RETURN || key == SDLK_KP_ENTER) options_select(OPT_OK);
+		if (key == SDLK_O || is_enter(key)) options_select(OPT_OK);
 		if (key == SDLK_C || key == SDLK_ESCAPE || key == SDLK_F10) options_select(OPT_CANCEL);
 		return;
 	}
@@ -4203,12 +4251,12 @@ static void handle_key(const SDL_Keycode key) {
 	if (key == SDLK_F10) { if (state.ui.menu) state.ui.menu = false; else open_menu(); return; }
 	if (key == SDLK_ESCAPE) {
 		if (state.ui.menu) state.ui.menu = false;
-		else if (state.ui.action || state.ui.page) { state.ui.action = ACT_NONE; state.ui.page = 0; }
+		else if (state.ui.action || state.ui.page) cancel_action();
 		else open_menu();
 		return;
 	}
 	if (state.ui.menu) return;
-	if (key == SDLK_RETURN || key == SDLK_KP_ENTER) { set_typing(true); return; }
+	if (is_enter(key)) { set_typing(true); return; }
 	if (key == SDLK_PLUS || key == SDLK_EQUALS || key == SDLK_KP_PLUS) set_speed(1);
 	if (key == SDLK_MINUS || key == SDLK_KP_MINUS) set_speed(-1);
 	if (key == SDLK_F5) open_saves(SAVES_SAVE);
