@@ -39,6 +39,7 @@ enum {
 	VIDEO_WIDTH = 320, // video width in pixels
 	VIDEO_HEIGHT = 200, // video height in pixels
 	SCREEN_HEIGHT = 240, // the 200 lines were stretched to a 4:3 screen, so pixels are higher than wide
+	VIDEO_SCALE = 2, // the frame buffer has this multiple of the resolution, for the map in high resolution
 
 	AUDIO_RATE = 22050, // audio mixing rate
 	AUDIO_BUFFER = 1024 * 2, // samples to keep queued
@@ -130,7 +131,7 @@ enum { GOAL_BUILD = 0x01, GOAL_DESTROY = 0x02, GOAL_RESCUE = 0x04, GOAL_SPARE = 
 static const int SPEEDS[] = { 40, 60, 80, 100, 130, 170, 220 }; // game speeds in percent, from slowest to fastest
 static const int SCROLLS[] = { 3, 5, 8, 12, 18 }; // scroll speeds in pixels per tick, from slowest to fastest
 enum { SPEED_NORMAL = 3, SCROLL_NORMAL = 2, VOLUME_STEP = 10 };
-enum { OPT_SPEED, OPT_MUSIC, OPT_SOUND, OPT_MOUSE, OPT_KEYS, OPT_COUNT, OPT_OK = OPT_COUNT * 2, OPT_CANCEL }; // rows and buttons of the options
+enum { OPT_SPEED, OPT_MUSIC, OPT_SOUND, OPT_MOUSE, OPT_KEYS, OPT_COUNT, OPT_OK = OPT_COUNT * 2, OPT_CANCEL, OPT_HIRES }; // rows and buttons of the options
 enum { MODEM_MODE, MODEM_RACE, MODEM_MAP, MODEM_ROWS, MODEM_OK = MODEM_ROWS * 2, MODEM_CANCEL, MODEM_PHONE }; // rows and buttons of the connection dialog
 enum { INK_BLACK, INK_WHITE, INK_YELLOW, INK_RED, INK_GREEN, INK_GREY, INK_COUNT };
 enum { SAVES_CLOSED, SAVES_SAVE, SAVES_LOAD }; // dialog for the save games
@@ -227,6 +228,7 @@ static struct state_t {
 		int value[OPT_COUNT]; // game speed as index into SPEEDS, volumes in percent, scroll speeds as index into SCROLLS
 		bool mute_music, mute_sound; // switched with Ctrl+M and Ctrl+S
 		char address[64]; // the other computer of the last game
+		int hires; // the map is shown in high resolution
 	} options, old_options; // the old ones are restored by the cancel button
 	struct {
 		blob_t song;
@@ -241,12 +243,13 @@ static struct state_t {
 		SDL_Window *window;
 		SDL_Renderer *renderer;
 		SDL_Texture *texture;
-		uint8_t pixels[VIDEO_WIDTH * VIDEO_HEIGHT]; // 8 bit frame buffer
-		bool shade[VIDEO_WIDTH * VIDEO_HEIGHT]; // pixels behind a dialog are shown in red
-		uint32_t output[VIDEO_WIDTH * VIDEO_HEIGHT];
+		uint8_t pixels[VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE]; // 8 bit frame buffer
+		bool shade[VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE]; // pixels behind a dialog are shown in red
+		uint32_t output[VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE];
 		uint8_t rgb[256][3];
 		uint8_t ink[INK_COUNT];
 		SDL_Rect clip;
+		int zoom; // size of a drawn pixel in the frame buffer
 	} video;
 	struct {
 		blob_t file;
@@ -877,8 +880,11 @@ static void set_clip(const int x, const int y, const int w, const int h) {
 static inline void pset(const int x, const int y, const uint8_t color) {
 	const SDL_Rect *c = &state.video.clip;
 	if ((x < c->x) || (x >= c->x + c->w) || (y < c->y) || (y >= c->y + c->h)) return;
-	state.video.pixels[y * VIDEO_WIDTH + x] = color;
-	state.video.shade[y * VIDEO_WIDTH + x] = false;
+	const int zoom = state.video.zoom, stride = VIDEO_WIDTH * VIDEO_SCALE;
+	for (int v = 0, pos = (y * stride + x) * zoom; v < zoom; v++, pos += stride) for (int u = 0; u < zoom; u++) {
+		state.video.pixels[pos + u] = color;
+		state.video.shade[pos + u] = false;
+	}
 }
 
 // draw a filled rectangle
@@ -1273,10 +1279,15 @@ static bool deny(const int owner, const char *text) {
 	return false;
 }
 
+// the map has twice the detail in high resolution, this is the visible part of it
+static inline int detail(void) { return state.options.hires ? VIDEO_SCALE : 1; }
+static inline int view_w(void) { return VIEW_W * detail(); }
+static inline int view_h(void) { return VIEW_H * detail(); }
+
 // check if a sound or effect would be noticed by the player
 static bool on_screen(const int x, const int y) {
 	const int px = x * TILE - G.cam_x, py = y * TILE - G.cam_y;
-	return px > -48 && py > -48 && px < VIEW_W + 16 && py < VIEW_H + 16 && on_map(x, y) && is_seen(ME, cell_at(x, y));
+	return px > -48 && py > -48 && px < view_w() + 16 && py < view_h() + 16 && on_map(x, y) && is_seen(ME, cell_at(x, y));
 }
 static void sound_at(const int x, const int y, const int slot) {
 	if (on_screen(x, y)) play_sound(G.race[ME], slot);
@@ -2458,6 +2469,8 @@ static void load_setup(const setup_t *setup) {
 		if (u->owner == ME && (!home || (u->type & ~1) == T_HALL)) home = u;
 	}
 	if (custom && home) { G.cam_x = home->x * TILE - VIEW_W / 2; G.cam_y = home->y * TILE - VIEW_H / 2; }
+	G.cam_x = clampi(G.cam_x - (view_w() - VIEW_W) / 2, 0, MAP_SIZE * TILE - view_w());
+	G.cam_y = clampi(G.cam_y - (view_h() - VIEW_H) / 2, 0, MAP_SIZE * TILE - view_h());
 	memset(state.ui.select, 0, sizeof(state.ui.select));
 	state.ui.page = state.ui.action = 0; state.ui.menu = state.ui.typing = false; state.ui.saves = SAVES_CLOSED; state.ui.status[0] = 0; state.ui.help_time = 0;
 	state.ui.gold = G.gold[ME]; state.ui.wood = G.wood[ME];
@@ -2732,6 +2745,19 @@ static bool draw_button(const int image, const int x, const int y, const char *l
 	return hover;
 }
 
+// move the camera and keep it inside of the map
+static void move_camera(const int x, const int y) {
+	G.cam_x = clampi(x, 0, MAP_SIZE * TILE - view_w()); G.cam_y = clampi(y, 0, MAP_SIZE * TILE - view_h());
+}
+
+// switch the resolution of the map, the center of the view does not move
+static void set_hires(const bool hires) {
+	if (hires == (bool)state.options.hires) return;
+	const int x = G.cam_x + view_w() / 2, y = G.cam_y + view_h() / 2;
+	state.options.hires = hires;
+	move_camera(x - view_w() / 2, y - view_h() / 2);
+}
+
 // return the file of a save slot, empty when there is no preferences directory
 static const char *save_path(const int slot) {
 	char *folder = SDL_GetPrefPath("echoes", "war1");
@@ -2764,6 +2790,7 @@ static void load_game(const int slot) {
 	const struct game_t *game = (const struct game_t *)data;
 	load_scenario(clampi(game->scenario, RES_SCENARIO, RES_CUSTOM + 20), 0); // setup tiles and music
 	memcpy(&G, data, sizeof(G));
+	move_camera(G.cam_x, G.cam_y); // the resolution may have been different
 	state.ui.gold = G.gold[ME]; state.ui.wood = G.wood[ME];
 	set_game_palette(G.tileset); // depends on the race of the player
 	state.ui.screen = SCREEN_GAME;
@@ -2866,7 +2893,8 @@ static void load_options(void) {
 	if (o && size >= offsetof(struct options_t, address)) {
 		for (int i = 0; i < OPT_COUNT; i++) state.options.value[i] = clampi(o->value[i], 0, option_max(i));
 		state.options.mute_music = o->mute_music; state.options.mute_sound = o->mute_sound;
-		if (size == sizeof(*o)) SDL_strlcpy(state.options.address, o->address, strnlen(o->address, sizeof(o->address) - 1) + 1); // older files have no address
+		if (size >= offsetof(struct options_t, hires)) SDL_strlcpy(state.options.address, o->address, strnlen(o->address, sizeof(o->address) - 1) + 1); // older files have no address
+		if (size == sizeof(*o)) state.options.hires = o->hires != 0;
 	}
 	SDL_free(o);
 }
@@ -2923,6 +2951,8 @@ static int draw_options(void) {
 	}
 	if (draw_button(RES_BUTTON_SMALL, x + 17, y + 113, dialog_text(RES_TXT_OPTIONS, 6))) hover = OPT_OK;
 	if (draw_button(RES_BUTTON_SMALL, x + 83, y + 113, dialog_text(RES_TXT_OPTIONS, 7))) hover = OPT_CANCEL;
+	// not part of the original: the dialog has no room for another row
+	if (draw_button(RES_BUTTON, x + 20, y + 140, state.options.hires ? "@1H@2igh-Res: On" : "@1H@2igh-Res: Off")) hover = OPT_HIRES;
 	return hover;
 }
 
@@ -2931,8 +2961,9 @@ static void options_select(const int i) {
 	if (i < 0) return;
 	if (i < OPT_OK) change_option(i / 2, i & 1 ? 1 : -1, false);
 	if (i == OPT_OK) save_options();
-	if (i == OPT_CANCEL) state.options = state.old_options;
-	if (i >= OPT_OK) state.ui.options = state.ui.menu = false; // back to the game
+	if (i == OPT_CANCEL) { set_hires(state.old_options.hires); state.options = state.old_options; }
+	if (i == OPT_HIRES) set_hires(!state.options.hires);
+	if (i == OPT_OK || i == OPT_CANCEL) state.ui.options = state.ui.menu = false; // back to the game
 	play_sound(G.race[ME], SND_CLICK);
 }
 
@@ -3357,8 +3388,9 @@ static int walk_row(const anim_t *a, const int anim) {
 // draw a single unit
 static void draw_unit(const unit_t *u) {
 	const int w = UNITS[u->type].w * TILE, h = UNITS[u->type].h * TILE;
-	const int x = VIEW_X + u->x * TILE - G.cam_x + u->ox / 256, y = VIEW_Y + u->y * TILE - G.cam_y + u->oy / 256;
-	if (x < VIEW_X - 64 || y < VIEW_Y - 64 || x > VIEW_X + VIEW_W + 32 || y > VIEW_Y + VIEW_H + 32) return;
+	const int left = VIEW_X * detail(), top = VIEW_Y * detail();
+	const int x = left + u->x * TILE - G.cam_x + u->ox / 256, y = top + u->y * TILE - G.cam_y + u->oy / 256;
+	if (x < left - 64 || y < top - 64 || x > left + view_w() + 32 || y > top + view_h() + 32) return;
 	int sprite = unit_sprite(u), frame = 0; bool flip = false;
 	// swap the player colors when both sides are using the same units
 	const bool recolor = u->owner != ME && u->owner != NEUTRAL && u->type < T_MINE && (u->type < T_MEDIVH || u->type >= T_FARM) && (u->type & 1) == G.race[ME];
@@ -3404,7 +3436,7 @@ static void draw_shots(void) {
 			const int rows = maxi(frames / 5, 1), dir = s->dir > 4 ? 8 - s->dir : s->dir;
 			flip = s->dir > 4; frame = (s->age / 3) % rows * 5 + dir;
 		}
-		draw_sprite(s->sprite, frame, VIEW_X + px - G.cam_x, VIEW_Y + py - G.cam_y, flip, false, s->sprite == RES_SPR_CLOUD);
+		draw_sprite(s->sprite, frame, VIEW_X * detail() + px - G.cam_x, VIEW_Y * detail() + py - G.cam_y, flip, false, s->sprite == RES_SPR_CLOUD);
 	}
 }
 
@@ -3417,23 +3449,26 @@ static bool placing(int *w, int *h) {
 
 // check if the mouse is inside of the map view and return the tile
 static bool mouse_tile(int *x, int *y) {
-	*x = (state.input.x - VIEW_X + G.cam_x) / TILE; *y = (state.input.y - VIEW_Y + G.cam_y) / TILE;
+	*x = ((state.input.x - VIEW_X) * detail() + G.cam_x) / TILE; *y = ((state.input.y - VIEW_Y) * detail() + G.cam_y) / TILE;
 	return state.input.x >= VIEW_X && state.input.y >= VIEW_Y && state.input.x < VIEW_X + VIEW_W && state.input.y < VIEW_Y + VIEW_H;
 }
 
 // draw the map with all units
 static void draw_map(void) {
-	set_clip(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
+	// in high resolution the map uses smaller pixels than the rest of the screen
+	const int left = VIEW_X * detail(), top = VIEW_Y * detail();
+	state.video.zoom = VIDEO_SCALE / detail();
+	set_clip(left, top, view_w(), view_h());
 	const int first_x = G.cam_x / TILE, first_y = G.cam_y / TILE;
-	for (int y = first_y; y <= first_y + VIEW_H / TILE; y++) for (int x = first_x; x <= first_x + VIEW_W / TILE; x++) {
+	for (int y = first_y; y <= first_y + view_h() / TILE; y++) for (int x = first_x; x <= first_x + view_w() / TILE; x++) {
 		if (!on_map(x, y)) continue;
 		const uint8_t *tile = state.tiles.pixels[mini(G.tile[cell_at(x, y)], TILES_MAX - 1)];
-		const int px = VIEW_X + x * TILE - G.cam_x, py = VIEW_Y + y * TILE - G.cam_y;
+		const int px = left + x * TILE - G.cam_x, py = top + y * TILE - G.cam_y;
 		for (int i = 0; i < TILE * TILE; i++) pset(px + i % TILE, py + i / TILE, tile[i]);
 	}
 
 	// corpses, buildings and units from top to bottom
-	for (int layer = 0; layer < 3; layer++) for (int y = maxi(first_y - 5, 0); y < mini(first_y + 16, MAP_SIZE); y++) for (int i = 0; i < UNITS_MAX; i++) {
+	for (int layer = 0; layer < 3; layer++) for (int y = maxi(first_y - 5, 0); y < mini(first_y + view_h() / TILE + 5, MAP_SIZE); y++) for (int i = 0; i < UNITS_MAX; i++) {
 		const unit_t *u = &G.unit[i];
 		if (!u->used || u->hidden || u->y != y) continue;
 		if (layer == (u->dying ? 0 : is_building(u) ? 1 : 2)) draw_unit(u);
@@ -3441,9 +3476,9 @@ static void draw_map(void) {
 	draw_shots();
 
 	// hide the unexplored parts with a dithered border
-	for (int y = first_y; y <= first_y + VIEW_H / TILE; y++) for (int x = first_x; x <= first_x + VIEW_W / TILE; x++) {
+	for (int y = first_y; y <= first_y + view_h() / TILE; y++) for (int x = first_x; x <= first_x + view_w() / TILE; x++) {
 		if (!on_map(x, y)) continue;
-		const int px = VIEW_X + x * TILE - G.cam_x, py = VIEW_Y + y * TILE - G.cam_y;
+		const int px = left + x * TILE - G.cam_x, py = top + y * TILE - G.cam_y;
 		if (!is_seen(ME, cell_at(x, y))) { fill_rect(px, py, TILE, TILE, 0); continue; }
 		for (int d = 0; d < 8; d += 2) {
 			const int nx = x + DIR_X[d], ny = y + DIR_Y[d];
@@ -3461,9 +3496,12 @@ static void draw_map(void) {
 		bool ok = true;
 		if (state.ui.action == ACT_BUILD) ok = !placement_error(ME, state.ui.arg, tx, ty, selected_unit());
 		else ok = cell_free(tx, ty) && !(G.flag[cell_at(tx, ty)] & (FLAG_ROAD | FLAG_NOBUILD));
-		const int px = VIEW_X + tx * TILE - G.cam_x, py = VIEW_Y + ty * TILE - G.cam_y;
+		const int px = left + tx * TILE - G.cam_x, py = top + ty * TILE - G.cam_y;
 		for (int y = 0; y < h * TILE; y++) for (int x = y & 1; x < w * TILE; x += 2) pset(px + x, py + y, state.video.ink[ok ? INK_GREEN : INK_RED]);
 	}
+	// the selection box follows the mouse on the screen
+	state.video.zoom = VIDEO_SCALE;
+	set_clip(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
 	if (state.ui.dragging && (abs(state.input.x - state.ui.drag_x) > 3 || abs(state.input.y - state.ui.drag_y) > 3)) {
 		const int x = mini(state.input.x, state.ui.drag_x), y = mini(state.input.y, state.ui.drag_y);
 		draw_rect(x, y, abs(state.input.x - state.ui.drag_x) + 1, abs(state.input.y - state.ui.drag_y) + 1, state.video.ink[INK_GREEN]);
@@ -3483,7 +3521,7 @@ static void draw_minimap(void) {
 		pset(MINI_X + x, MINI_Y + y, color);
 	}
 	set_clip(MINI_X, MINI_Y, MAP_SIZE, MAP_SIZE);
-	draw_rect(MINI_X + G.cam_x / TILE, MINI_Y + G.cam_y / TILE, VIEW_W / TILE, VIEW_H / TILE, state.video.ink[INK_WHITE]);
+	draw_rect(MINI_X + G.cam_x / TILE, MINI_Y + G.cam_y / TILE, view_w() / TILE, view_h() / TILE, state.video.ink[INK_WHITE]);
 	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
 }
 
@@ -3730,20 +3768,21 @@ static bool border_direction(int *dx, int *dy) {
 	*dx = *dy = 0;
 	if (!is_playing() || state.ui.dragging || state.ui.mini || SDL_GetKeyboardFocus() != state.video.window) return false;
 	if (state.input.x <= 0 && G.cam_x > 0) *dx = -1;
-	if (state.input.x >= VIDEO_WIDTH - 1 && G.cam_x < MAP_SIZE * TILE - VIEW_W) *dx = 1;
+	if (state.input.x >= VIDEO_WIDTH - 1 && G.cam_x < MAP_SIZE * TILE - view_w()) *dx = 1;
 	if (state.input.y <= 0 && G.cam_y > 0) *dy = -1;
-	if (state.input.y >= VIDEO_HEIGHT - 1 && G.cam_y < MAP_SIZE * TILE - VIEW_H) *dy = 1;
+	if (state.input.y >= VIDEO_HEIGHT - 1 && G.cam_y < MAP_SIZE * TILE - view_h()) *dy = 1;
 	return *dx || *dy;
 }
 
 // draw the current screen
 static void draw_screen(void) {
 	memset(state.video.shade, false, sizeof(state.video.shade));
+	state.video.zoom = VIDEO_SCALE;
 	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
 	switch (state.ui.screen) {
 		case SCREEN_FLIC:
 			memset(state.video.pixels, nearest_color(0, 0, 0), sizeof(state.video.pixels));
-			for (int y = 0; y < state.flic.h; y++) memcpy(state.video.pixels + (state.flic.y + y) * VIDEO_WIDTH + state.flic.x, state.flic.pixels + y * state.flic.w, state.flic.w);
+			for (int y = 0; y < state.flic.h; y++) for (int x = 0; x < state.flic.w; x++) pset(state.flic.x + x, state.flic.y + y, state.flic.pixels[y * state.flic.w + x]);
 			return;
 		case SCREEN_TITLE: case SCREEN_TYPE: case SCREEN_CAMPAIGN:
 			draw_image(RES_TITLE, 0, 0, false);
@@ -3775,11 +3814,6 @@ static void draw_screen(void) {
 
 
 //==[[ Player Input ]]==================================================================================================
-
-// move the camera and keep it inside of the map
-static void move_camera(const int x, const int y) {
-	G.cam_x = clampi(x, 0, MAP_SIZE * TILE - VIEW_W); G.cam_y = clampi(y, 0, MAP_SIZE * TILE - VIEW_H);
-}
 
 // return the unit on a tile
 static unit_t *unit_at(const int x, const int y) {
@@ -3830,7 +3864,9 @@ static void select_area(const int x1, const int y1, const int x2, const int y2) 
 		if (u && u->owner == ME && !is_building(u)) list[n++] = state.ui.select[i];
 	}
 	unit_t *building = nullptr;
-	const int left = mini(x1, x2) - VIEW_X + G.cam_x, top = mini(y1, y2) - VIEW_Y + G.cam_y, right = maxi(x1, x2) - VIEW_X + G.cam_x, bottom = maxi(y1, y2) - VIEW_Y + G.cam_y;
+	const int d = detail();
+	const int left = (mini(x1, x2) - VIEW_X) * d + G.cam_x, top = (mini(y1, y2) - VIEW_Y) * d + G.cam_y;
+	const int right = (maxi(x1, x2) - VIEW_X) * d + d - 1 + G.cam_x, bottom = (maxi(y1, y2) - VIEW_Y) * d + d - 1 + G.cam_y;
 	if (click) {
 		// units are selected by their visible position
 		unit_t *hit = nullptr;
@@ -4030,6 +4066,7 @@ static void handle_key(const SDL_Keycode key) {
 		if (key == SDLK_S) { change_option(OPT_SOUND, 1, true); play_sound(G.race[ME], SND_CLICK); }
 		if (key == SDLK_U) change_option(OPT_MOUSE, 1, true);
 		if (key == SDLK_K) change_option(OPT_KEYS, 1, true);
+		if (key == SDLK_H) options_select(OPT_HIRES);
 		if (key == SDLK_O || key == SDLK_RETURN || key == SDLK_KP_ENTER) options_select(OPT_OK);
 		if (key == SDLK_C || key == SDLK_ESCAPE || key == SDLK_F10) options_select(OPT_CANCEL);
 		return;
@@ -4066,7 +4103,7 @@ static void handle_key(const SDL_Keycode key) {
 	}
 	if (key == SDLK_C) {
 		const unit_t *u = selected_unit();
-		if (u) { move_camera(u->x * TILE - VIEW_W / 2, u->y * TILE - VIEW_H / 2); return; }
+		if (u) { move_camera(u->x * TILE - view_w() / 2, u->y * TILE - view_h() / 2); return; }
 	}
 	for (int i = 0; i < BUTTONS_MAX; i++) if (state.ui.button[i].key && (SDL_Keycode)state.ui.button[i].key == key) { press_button(i); return; }
 }
@@ -4078,7 +4115,7 @@ static void update_scrolling(void) {
 	border_direction(&dx, &dy);
 	const bool border[4] = { dy < 0, dy > 0, dx < 0, dx > 0 };
 	for (int i = 0; i < 4; i++) step[i] = maxi(state.input.scroll[i] ? keys : 0, border[i] ? mouse : 0);
-	if (state.ui.mini && state.input.left) move_camera((state.input.x - MINI_X) * TILE - VIEW_W / 2, (state.input.y - MINI_Y) * TILE - VIEW_H / 2);
+	if (state.ui.mini && state.input.left) move_camera((state.input.x - MINI_X) * TILE - view_w() / 2, (state.input.y - MINI_Y) * TILE - view_h() / 2);
 	else move_camera(G.cam_x + step[3] - step[2], G.cam_y + step[1] - step[0]);
 }
 
@@ -4148,7 +4185,7 @@ static void convert_pixels(void) {
 		palette[0][i] = (red << 24) | (green << 16) | (blue << 8) | 255;
 		palette[1][i] = ((red * 27 + green * 58 + blue * 9) / 100 << 24) | 255;
 	}
-	for (int i = 0; i < VIDEO_WIDTH * VIDEO_HEIGHT; i++) state.video.output[i] = palette[state.video.shade[i]][state.video.pixels[i]];
+	for (int i = 0; i < VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE; i++) state.video.output[i] = palette[state.video.shade[i]][state.video.pixels[i]];
 }
 
 // update the video screen
@@ -4157,7 +4194,7 @@ static void update_video(void) {
 	if (SDL_GetWindowRelativeMouseMode(state.video.window) != is_playing()) SDL_SetWindowRelativeMouseMode(state.video.window, is_playing());
 	draw_screen();
 	convert_pixels();
-	if (!SDL_UpdateTexture(state.video.texture, nullptr, state.video.output, VIDEO_WIDTH * sizeof(uint32_t))) fail("SDL_UpdateTexture() error: %s", SDL_GetError());
+	if (!SDL_UpdateTexture(state.video.texture, nullptr, state.video.output, VIDEO_WIDTH * VIDEO_SCALE * sizeof(uint32_t))) fail("SDL_UpdateTexture() error: %s", SDL_GetError());
 	if (!SDL_RenderClear(state.video.renderer)) fail("SDL_RenderClear() error: %s", SDL_GetError());
 	if (!SDL_RenderTexture(state.video.renderer, state.video.texture, nullptr, nullptr)) fail("SDL_RenderTexture() error: %s", SDL_GetError());
 	if (!SDL_RenderPresent(state.video.renderer)) fail("SDL_RenderPresent() error: %s", SDL_GetError());
@@ -4175,7 +4212,7 @@ static void run_test(void) {
 	for (int i = 0; i < UNITS_MAX && !state.ui.select[0]; i++) if (is_alive(&G.unit[i]) && !G.unit[i].owner && !G.unit[i].hidden) state.ui.select[0] = handle_of(&G.unit[i]);
 	draw_screen();
 	convert_pixels();
-	SDL_Surface *s = SDL_CreateSurfaceFrom(VIDEO_WIDTH, VIDEO_HEIGHT, SDL_PIXELFORMAT_RGBA8888, state.video.output, VIDEO_WIDTH * sizeof(uint32_t));
+	SDL_Surface *s = SDL_CreateSurfaceFrom(VIDEO_WIDTH * VIDEO_SCALE, VIDEO_HEIGHT * VIDEO_SCALE, SDL_PIXELFORMAT_RGBA8888, state.video.output, VIDEO_WIDTH * VIDEO_SCALE * sizeof(uint32_t));
 	if (!s || !SDL_SaveBMP(s, state.test.shot)) fail("Could not write screenshot: %s", SDL_GetError());
 	SDL_DestroySurface(s);
 }
@@ -4219,7 +4256,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 	SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "1"); // keep the usual speed of the mouse
 	if (!(state.video.window = SDL_CreateWindow("war1", w, h, SDL_WINDOW_RESIZABLE))) fail("SDL_CreateWindow() error: %s", SDL_GetError());
 	if (!(state.video.renderer = SDL_CreateRenderer(state.video.window, nullptr))) fail("SDL_CreateRenderer() error: %s", SDL_GetError());
-	if (!(state.video.texture = SDL_CreateTexture(state.video.renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING, VIDEO_WIDTH, VIDEO_HEIGHT))) fail("SDL_CreateTexture() error: %s", SDL_GetError());
+	if (!(state.video.texture = SDL_CreateTexture(state.video.renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING, VIDEO_WIDTH * VIDEO_SCALE, VIDEO_HEIGHT * VIDEO_SCALE))) fail("SDL_CreateTexture() error: %s", SDL_GetError());
 	SDL_SetRenderVSync(state.video.renderer, 1);
 	if (!SDL_SetRenderLogicalPresentation(state.video.renderer, VIDEO_WIDTH, SCREEN_HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX)) fail("SDL_SetRenderLogicalPresentation() error: %s", SDL_GetError());
 	if (!SDL_SetTextureScaleMode(state.video.texture, SDL_SCALEMODE_PIXELART)) fail("SDL_SetTextureScaleMode() error: %s", SDL_GetError());

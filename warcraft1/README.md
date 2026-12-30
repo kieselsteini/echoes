@@ -29,6 +29,7 @@ This engine was created entirely with Claude Opus 5.6.
 - Sound effects, voices and FM-synthesized music
 - Saving and loading with seven named slots and the original dialogs
 - An extra icon in the top bar showing the current and maximum number of units (the original bar has icons for lumber and gold only)
+- Optional high resolution: the map shows twice as much in each direction, the interface keeps its size (switch it in the options, key H)
 - Original 320x200 picture in a 4:3 aspect ratio, resizable window and fullscreen
 
 ## Game data
