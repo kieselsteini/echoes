@@ -28,6 +28,7 @@ The pictures show the German full version.
 - Own scenarios on the 28 built in maps against up to seven allied computer opponents
 - Multiplayer for up to eight players over TCP/IP, with a search in the local network
 - Land units, ships and flying units, oil, upgrades of units and buildings
+- Dwarven demolition squads and goblin sappers, which blow holes into walls, forests and rocks
 - Sound effects, voices and FM-synthesized music
 - Original 640x480 picture in a resizable window or fullscreen
 

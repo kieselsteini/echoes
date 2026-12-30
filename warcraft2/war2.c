@@ -78,7 +78,7 @@ enum {
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 3,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 4,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
@@ -134,8 +134,9 @@ static const uint32_t SMK_NODE = 0x80000000; // marks an inner node of a Huffman
 enum {
 	RES_UNIT_DATA = 0, // default statistics of the units
 	RES_UPGRADE_DATA = 1, // time, cost and icon of the upgrades
-	RES_FOREST = 23, // how the forest looks after a tree has been chopped, 24 for bigger tilesets
-	FOREST_STUMP = 25, FOREST_CLEARED = 0x1000, // entry and flag of these tables
+	TILES_FOREST = 5, TILES_ROCKS = 6, // tables of a tileset: how the forest and the rocks look after a part is gone
+	SCENERY_STUMP = 25, SCENERY_CLEARED = 0x1000, // entry and flag of these tables
+	BLAST_DAMAGE = 200, BLAST_FRAMES = 16, BLAST_TICKS = 2, // demolition, what survives is hit again
 	RES_CARRY_LUMBER = 122, RES_CARRY_GOLD = 124, // workers with goods, the peon follows the peasant
 	RES_RESOURCES = 187,
 	REZ_WIDGETS = 0, // REZDAT
@@ -195,9 +196,9 @@ enum { CHEAT_GOD = 1, CHEAT_BUILD = 2, CHEAT_HATCHET = 4, CHEAT_SIGHT = 8, CHEAT
 
 enum { DIALOG_NONE, DIALOG_MENU, DIALOG_END, DIALOG_ASK, DIALOG_VICTORY, DIALOG_DEFEAT,
 	DIALOG_HELP, DIALOG_OPTIONS, DIALOG_SOUND, DIALOG_SPEED, DIALOG_PREFS, DIALOG_TIPS, DIALOG_OBJECTIVES };
-enum { ORDER_STOP, ORDER_MOVE, ORDER_ATTACK, ORDER_HARVEST, ORDER_RETURN, ORDER_BUILD, ORDER_DEPOT, ORDER_WALL, ORDER_BOARD, ORDER_ABOARD };
+enum { ORDER_STOP, ORDER_MOVE, ORDER_ATTACK, ORDER_HARVEST, ORDER_RETURN, ORDER_BUILD, ORDER_DEPOT, ORDER_WALL, ORDER_BOARD, ORDER_ABOARD, ORDER_DEMOLISH };
 enum { TEXT_YELLOW, TEXT_WHITE, TEXT_GAME, TEXT_BOOK, TEXT_ACT }; // TEXT_GAME depends on the race, TEXT_BOOK is grey
-enum { COMMAND_NONE, COMMAND_SMART, COMMAND_MOVE, COMMAND_STOP, COMMAND_ATTACK, COMMAND_HARVEST, COMMAND_RETURN, COMMAND_PAGE, COMMAND_PLACE, COMMAND_TRAIN, COMMAND_CANCEL, COMMAND_UNLOAD, COMMAND_UPGRADE, COMMAND_RESEARCH, COMMAND_UNUSED };
+enum { COMMAND_NONE, COMMAND_SMART, COMMAND_MOVE, COMMAND_STOP, COMMAND_ATTACK, COMMAND_HARVEST, COMMAND_RETURN, COMMAND_PAGE, COMMAND_PLACE, COMMAND_TRAIN, COMMAND_CANCEL, COMMAND_UNLOAD, COMMAND_UPGRADE, COMMAND_RESEARCH, COMMAND_DEMOLISH, COMMAND_UNUSED };
 // variables of the computer scripts, the other ones are not understood yet
 enum {
 	AI_ATTACK = 0x09, AI_ATTACK_SEA = 0x0a, AI_ATTACK_AIR = 0x0b, // set to send these units to an attack
@@ -317,6 +318,12 @@ typedef struct missile_t {
 	bool wall; // aimed at the wall on a tile
 	int16_t tx, ty;
 } missile_t;
+
+// an explosion, it is only a picture
+typedef struct blast_t {
+	bool used;
+	int x, y, age; // center on the map in pixels
+} blast_t;
 
 // a computer player which follows a script
 typedef struct computer_t {
@@ -456,7 +463,7 @@ static struct state_t {
 		int tiles; // first resource of the tileset
 		uint16_t map[MAP_MAX * MAP_MAX]; // kind of terrain, as stored in the map
 		uint16_t look[MAP_MAX * MAP_MAX]; // megatile which is drawn
-		int forest, forests; // first megatile with trees and number of them
+		int forest, rocks; // first megatiles with trees and with rocks
 		uint16_t occupied[MAP_MAX * MAP_MAX]; // index of the unit + 1
 		uint8_t explored[MAP_MAX * MAP_MAX], visible[MAP_MAX * MAP_MAX];
 		uint8_t seen[MAP_MAX * MAP_MAX]; // what every player of a match has explored, one bit for each
@@ -468,6 +475,7 @@ static struct state_t {
 		int units;
 		unit_t unit[UNITS_MAX];
 		missile_t missile[MISSILES_MAX];
+		blast_t blast[MISSILES_MAX];
 		int wall_hp[2], wall_armor[2];
 		bool rescue[16]; // these players wait to be rescued
 		uint8_t wall_damage[MAP_MAX * MAP_MAX];
@@ -1527,6 +1535,8 @@ static info_t INFO[] = {
 	{ .type = 11, .sprite = 58, .icon = 15 }, // death knight
 	{ .type = 12, .sprite = 51, .icon = 10 }, // paladin
 	{ .type = 13, .sprite = 52, .icon = 11 }, // ogre-mage
+	{ .type = 14, .sprite = 56, .icon = 12 }, // dwarven demolition squad
+	{ .type = 15, .sprite = 57, .icon = 13 }, // goblin sappers
 	{ .type = 18, .sprite = 53, .icon = 6 }, // ranger
 	{ .type = 19, .sprite = 54, .icon = 7 }, // berserker
 	{ .type = 28, .sprite = 39, .icon = 20 }, // transport
@@ -1571,6 +1581,7 @@ static info_t INFO[] = {
 static bool is_naval(const int type) { return (type >= 26 && type <= 33) || type == 38 || type == 39; }
 static bool is_flyer(const int type) { return (type >= 40 && type <= 43) || type == UNIT_DAEMON; }
 static bool is_siege(const int type) { return type == 4 || type == 5; } // ballista and catapult
+static bool is_sapper(const int type) { return type == 14 || type == 15; } // demolition squad and sappers
 // ships, flying units and catapults move on a grid of 2x2 tiles, the daemon walks like everybody else
 static bool on_grid(const int type) { return is_naval(type) || is_siege(type) || (is_flyer(type) && type != UNIT_DAEMON); }
 
@@ -1739,6 +1750,12 @@ static bool is_tree(const int x, const int y) {
 	if (!on_map(x, y)) return false;
 	const int tile = state.game.map[y * state.game.width + x];
 	return (tile >> 4) == 0x07 || (tile >> 8) == 0x07;
+}
+
+static bool is_rock(const int x, const int y) {
+	if (!on_map(x, y)) return false;
+	const int tile = state.game.map[y * state.game.width + x];
+	return (tile >> 4) == 0x08 || (tile >> 8) == 0x04;
 }
 
 static bool is_ground(const int x, const int y) {
@@ -2100,7 +2117,7 @@ static bool has_needed(const int owner, const int type) {
 	static const struct { uint8_t type, needs[3]; } tree[] = {
 		{ 4, { 76, 82 } }, { 6, { 66, 82 } }, { 8, { 76 } }, // catapult, knight, archer
 		{ UNIT_TRANSPORT, { UNIT_FOUNDRY } }, { 32, { UNIT_FOUNDRY } }, { 38, { 68 } }, // transport, battleship, submarine
-		{ 40, { 68, 76 } }, // flying machine
+		{ 40, { 68, 76 } }, { 14, { 68 } }, // flying machine, demolition squad
 		{ 88, { 60 } }, { 90, { 66, 76, 82 } }, { 96, { 76 } }, { 98, { 82 } }, // keep, castle, guard and cannon tower
 		{ UNIT_SHIPYARD, { 76 } }, { UNIT_FOUNDRY, { UNIT_SHIPYARD } }, { UNIT_REFINERY, { UNIT_SHIPYARD } },
 		{ 66, { 88 } }, { 68, { 88 } }, // stables, inventor
@@ -2262,6 +2279,8 @@ static void speak(const unit_t *u, const int kind) {
 	} else if (u->type == UNIT_PEASANT) line = (speech_t[]){ { 270, 4, 1 }, { 263, 7, 1 }, { 274, 4, 1 } }[kind];
 	else if (plain_type(u->type) == 8) line = (speech_t[]){ { 140, 4, 1 }, { 136, 3, 1 }, { 144, 4, 1 } }[kind];
 	else if (plain_type(u->type) == 9) line = (speech_t[]){ { 247, 3, 1 }, { 243, 3, 1 }, { 250, 3, 1 } }[kind];
+	else if (u->type == 14) line = (speech_t[]){ { 129, 2, 1 }, { 125, 3, 1 }, { 131, 5, 1 } }[kind];
+	else if (u->type == 15) line = (speech_t[]){ { 159, 4, 1 }, { 155, 3, 1 }, { 163, 4, 1 } }[kind];
 	else {
 		line = (speech_t[]){ { 5, 6, 2 }, { 17, 7, 2 }, { 32, 4, 2 } }[kind];
 		line.first = (uint16_t)(line.first + orc);
@@ -2293,7 +2312,7 @@ static void sound_selection(void) {
 static void sound_ready(const unit_t *u) {
 	if (u->owner != state.game.player) return;
 	if (is_naval(u->type)) { voice_over(SFX_SHIP_READY + (u->type & 1)); return; }
-	voice_over(u->type == UNIT_PEASANT ? 262 : u->type == UNIT_PEON ? SFX_PEON_READY : u->type == 8 ? 139 : u->type == 9 ? 246 : SFX_READY + (u->type & 1));
+	voice_over(u->type == UNIT_PEASANT ? 262 : u->type == UNIT_PEON ? SFX_PEON_READY : u->type == 8 ? 139 : u->type == 9 ? 246 : u->type == 14 ? 128 : u->type == 15 ? 158 : SFX_READY + (u->type & 1));
 }
 
 static void sound_work_done(void) { voice_over(state.game.race ? SFX_WORK_DONE : SFX_WORKER_DONE); }
@@ -2416,19 +2435,13 @@ static int missile_sprite(const int type) {
 	return type == 8 || type == 18 ? ids->arrow : type == 9 || type == 19 || type == UNIT_ZULJIN ? ids->axe : 0;
 }
 
-// a unit hits, source is its index or -1 if it is gone meanwhile
-static void damage(const unit_t *a, const int source, const int i) {
+// take hit points from a unit, a and source are the attacker as in damage()
+static void hurt(const unit_t *a, const int source, const int i, int hit) {
 	unit_t *t = &state.game.unit[i];
-	if (is_inert(t->type)) return;
-	const info_t *from = unit_info(a);
-	const int armor = unit_info(t)->armor + extra_armor(t);
-	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce + extra_damage(a);
-	hit -= sim_rand(hit / 2 + 1);
 	if (state.game.cheats & CHEAT_GOD) { // the own units cannot be hurt and kill with one hit
 		if (t->owner == state.game.player) return;
 		if (a->owner == state.game.player) hit = t->hp;
 	}
-	if (!missile_sprite(a->type)) sound_hit(a);
 	sound_help(a, t);
 	t->hp -= hit;
 	// idle soldiers fight back
@@ -2443,6 +2456,18 @@ static void damage(const unit_t *a, const int source, const int i) {
 		}
 		remove_building(i);
 	} else { occupy(i, false); t->dying = 1; t->timer = 0; t->target = -1; t->ox = t->oy = 0; set_anim(t, ANIM_DIE); }
+}
+
+// a unit hits, source is its index or -1 if it is gone meanwhile
+static void damage(const unit_t *a, const int source, const int i) {
+	unit_t *t = &state.game.unit[i];
+	if (is_inert(t->type)) return;
+	const info_t *from = unit_info(a);
+	const int armor = unit_info(t)->armor + extra_armor(t);
+	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce + extra_damage(a);
+	hit -= sim_rand(hit / 2 + 1);
+	if (!missile_sprite(a->type) && !((state.game.cheats & CHEAT_GOD) && t->owner == state.game.player)) sound_hit(a);
+	hurt(a, source, i, hit);
 }
 
 // middle of a unit on the map in pixels
@@ -2587,37 +2612,32 @@ static void update_building(const int i) {
 	}
 }
 
-// The megatiles with trees follow each other. A table has a row for each of them, with its new look for every
-// position of a 3x3 area around the chopped tree (the tree itself is in the middle).
-static void find_forest(void) {
-	auto g = &state.game;
-	int low = INT32_MAX, high = 0;
-	for (int group = 0x70; group < 0x7e0; group = group == 0x70 ? 0x700 : group + 0x10) {
-		for (int k = 0; k < 16; k++) {
-			const int mega = tile_mega(group + k);
-			if (!mega) continue;
-			low = SDL_min(low, mega); high = SDL_max(high, mega);
-		}
+// The megatiles with trees follow each other and so do those with rocks, these are the first ones of both.
+static int first_mega(const int solid, const int mixed) {
+	int low = INT32_MAX;
+	for (int group = solid; group < mixed + 0xe0; group = group == solid ? mixed : group + 0x10) {
+		for (int k = 0; k < 16; k++) { const int mega = tile_mega(group + k); if (mega) low = SDL_min(low, mega); }
 	}
-	g->forest = low;
-	g->forests = high >= low ? high - low + 1 : 0;
+	return low;
 }
 
-static void chop_tree(const int tx, const int ty) {
+// Remove a tree or a rock. A table has a row for each of their megatiles, with its new look for every position of a
+// 3x3 area around the removed one (which is in the middle).
+static void clear_scenery(const int tx, const int ty, const bool rock) {
 	auto g = &state.game;
-	blob_t table = res(ARC_MAIN, RES_FOREST);
-	if ((int)rd16(table, 2) != g->forests + 1) table = res(ARC_MAIN, RES_FOREST + 1);
+	const blob_t table = res(ARC_MAIN, g->tiles + (rock ? TILES_ROCKS : TILES_FOREST));
+	const int first = rock ? g->rocks : g->forest, count = (int)rd16(table, 2) - 1;
 	for (int p = 0; p < 9; p++) {
 		const int x = tx + p % 3 - 1, y = ty + p / 3 - 1, at = y * g->width + x;
-		if (!is_tree(x, y)) continue;
-		const int code = g->look[at] - g->forest + 1;
-		if (code < 1 || code > g->forests || code == FOREST_STUMP) continue;
+		if (!(rock ? is_rock(x, y) : is_tree(x, y))) continue;
+		const int code = g->look[at] - first + 1;
+		if (code < 1 || code > count || code == SCENERY_STUMP) continue;
 		const int entry = (int)rd16(table, 4 + (size_t)(code * 10 + p + 1) * 2);
 		if (!(entry & 0xfff)) continue;
-		g->look[at] = (uint16_t)(g->forest + (entry & 0xfff) - 1);
-		if (entry & FOREST_CLEARED) g->map[at] = TILE_GRASS;
+		g->look[at] = (uint16_t)(first + (entry & 0xfff) - 1);
+		if (entry & SCENERY_CLEARED) g->map[at] = TILE_GRASS;
 	}
-	g->map[ty * g->width + tx] = TILE_GRASS; // the chopped tree is always gone
+	g->map[ty * g->width + tx] = TILE_GRASS; // the removed one is always gone
 }
 
 // The look of a wall depends on its neighbours: a tile group for every combination (bits: north, east, south, west).
@@ -2678,6 +2698,52 @@ static void hit_wall(const unit_t *a, const int x, const int y) {
 	if (damaged) g->look[at] = (uint16_t)damaged;
 }
 
+static void add_blast(const unit_t *u) {
+	float x, y;
+	unit_center(u, &x, &y);
+	for (int i = 0; i < MISSILES_MAX; i++) {
+		if (state.game.blast[i].used) continue;
+		state.game.blast[i] = (blast_t){ .used = true, .x = (int)x, .y = (int)y };
+		return;
+	}
+}
+
+static void update_blasts(void) {
+	for (int i = 0; i < MISSILES_MAX; i++) {
+		blast_t *b = &state.game.blast[i];
+		if (b->used && ++b->age >= BLAST_FRAMES * BLAST_TICKS) b->used = false;
+	}
+}
+
+// Sappers blow themselves up. This hits everything on the tiles around them, the own units too, and removes walls.
+// Trees and rocks are gone two tiles far, but not diagonally.
+static void demolish(const int i) {
+	static const int8_t around[12][2] = { { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 }, { 0, 1 }, { 0, -1 }, { 1, 0 }, { -1, 0 }, { 2, 0 }, { -2, 0 }, { 0, 2 }, { 0, -2 } };
+	auto g = &state.game;
+	const unit_t from = g->unit[i];
+	if (is_heard(from.x, from.y)) play_sound(SFX_EXPLOSION);
+	int hits[8], count = 0;
+	for (int k = 0; k < 12; k++) {
+		const int x = from.x + around[k][0], y = from.y + around[k][1];
+		if (!on_map(x, y)) continue;
+		if (is_rock(x, y)) clear_scenery(x, y, true);
+		if (is_tree(x, y)) clear_scenery(x, y, false);
+		if (k >= 8) continue;
+		if (wall_at(x, y)) destroy_wall(x, y);
+		const int o = g->occupied[y * g->width + x] - 1;
+		bool known = o < 0 || is_inert(g->unit[o].type); // big things are hit only once
+		for (int n = 0; n < count; n++) known |= hits[n] == o;
+		if (!known) hits[count++] = o;
+	}
+	add_blast(&from);
+	remove_unit(i);
+	for (int n = 0; n < count; n++) {
+		const unit_t *t = &g->unit[hits[n]];
+		add_blast(t);
+		for (int k = 0; k < 2 && t->used && !t->dying; k++) hurt(&from, -1, hits[n], BLAST_DAMAGE);
+	}
+}
+
 static void update_harvest(const int i) {
 	auto g = &state.game;
 	unit_t *u = &g->unit[i];
@@ -2708,7 +2774,7 @@ static void update_harvest(const int i) {
 	const bool hatchet = (state.game.cheats & CHEAT_HATCHET) && u->owner == state.game.player;
 	if (u->timer % 25 == 0 && is_heard(u->x, u->y)) play_sound(SFX_CHOP + SDL_rand(4)); // a stroke of the axe
 	if (++u->timer < (hatchet ? CHEAT_CHOP_TICKS : CHOP_TICKS)) return;
-	chop_tree(u->tx, u->ty);
+	clear_scenery(u->tx, u->ty, false);
 	u->carry = CARRY_LUMBER;
 	u->order = ORDER_RETURN; u->timer = 0;
 }
@@ -2779,6 +2845,15 @@ static void update_order(const int i) {
 			face(u, u->tx, u->ty);
 			u->working = true;
 			break;
+		case ORDER_DEMOLISH: { // walk to a unit, next to an obstacle or onto a free tile
+			const unit_t *t = u->target >= 0 ? &g->unit[u->target] : nullptr;
+			if (t ? t->dying || t->hidden : u->tx < 0) { set_order(u, ORDER_STOP, 0, 0, -1); break; } // the target is gone
+			const int x = t ? t->x : u->tx, y = t ? t->y : u->ty, size = t ? unit_info(t)->size : 1;
+			const int range = t || is_tree(x, y) || is_rock(x, y) || wall_at(x, y) ? 1 : 0;
+			if (unit_distance(u, x, y, size) <= range) demolish(i);
+			else if (!walk(i, x, y, size, range) && ++u->wait > 8) set_order(u, ORDER_STOP, 0, 0, -1);
+			break;
+		}
 		case ORDER_BOARD: {
 			if (u->target < 0 || !g->unit[u->target].used || g->unit[u->target].dying) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
 			const int transport = u->target;
@@ -3485,7 +3560,7 @@ static void load_terrain(const blob_t f, const int id) {
 	g->era = era < 3 ? era : 0;
 	if (!res(ARC_MAIN, g->tiles).data) g->tiles = 18;
 	for (int i = 0; i < g->width * g->height; i++) g->look[i] = (uint16_t)tile_mega(g->map[i]);
-	find_forest();
+	g->forest = first_mega(0x70, 0x700); g->rocks = first_mega(0x80, 0x400);
 
 	const blob_t gold = pud_chunk(f, "SGLD"), lumber = pud_chunk(f, "SLBR"), oil = pud_chunk(f, "SOIL");
 	for (int i = 0; i < PLAYERS; i++) {
@@ -3935,6 +4010,18 @@ static void draw_units(void) {
 	for (int i = 0; i < count; i++) draw_unit(order[i]);
 }
 
+static void draw_blasts(void) {
+	auto g = &state.game;
+	const int id = ids->ball - 1; // the explosion comes before the cannon ball
+	const blob_t b = res(ARC_MAIN, id);
+	for (int i = 0; i < MISSILES_MAX; i++) {
+		const blast_t *e = &g->blast[i];
+		if (!e->used || !on_map(e->x / TILE, e->y / TILE) || !g->visible[e->y / TILE * g->width + e->x / TILE]) continue;
+		const int frame = SDL_min(e->age / BLAST_TICKS, (int)rd16(b, 0) - 1);
+		draw_sprite(id, frame, VIEW_X + e->x - g->cam_x - (int)rd16(b, 2) / 2, VIEW_Y + e->y - g->cam_y - (int)rd16(b, 4) / 2, false, 0);
+	}
+}
+
 static void draw_missiles(void) {
 	auto g = &state.game;
 	for (int i = 0; i < MISSILES_MAX; i++) {
@@ -3997,6 +4084,7 @@ static void draw_map(void) {
 	}
 	draw_units();
 	draw_missiles();
+	draw_blasts();
 	draw_fog();
 
 	// the building which is going to be placed
@@ -4228,7 +4316,7 @@ static bool is_unlocked(int type) {
 	// the bit of a type pair in the ALOW section of a map
 	static const struct { uint8_t type, bit; } bits[] = {
 		{ 0, 0 }, { 2, 1 }, { 4, 2 }, { 6, 3 }, { 8, 4 }, { 10, 5 }, { 26, 6 }, { 30, 7 }, { 28, 8 }, { 32, 9 }, { 38, 10 },
-		{ 40, 11 }, { 42, 12 }, { 70, 15 }, { 58, 16 }, { 60, 17 }, { 76, 18 }, { 66, 19 }, { 80, 20 }, { 78, 21 }, { 84, 22 },
+		{ 40, 11 }, { 42, 12 }, { 14, 14 }, { 70, 15 }, { 58, 16 }, { 60, 17 }, { 76, 18 }, { 66, 19 }, { 80, 20 }, { 78, 21 }, { 84, 22 },
 		{ 68, 23 }, { 62, 24 }, { 64, 25 }, { 96, 25 }, { 98, 25 }, { 74, 26 }, { 88, 27 }, { 90, 28 }, { 82, 29 }, { 72, 30 },
 	};
 	for (int i = 0; i < (int)SDL_arraysize(bits); i++) if (bits[i].type == (type & ~1)) return state.game.allowed[state.game.player] >> bits[i].bit & 1;
@@ -4276,7 +4364,10 @@ static void building_commands(const unit_t *u) {
 		add_upgrade(0, 96 + race, 267, "Upgrade to Guard Tower");
 		add_upgrade(state.ui.command[0].command ? 1 : 0, 98 + race, 268, "Upgrade to Cannon Tower");
 	}
-	if (type == 68) add_train(0, 40 + race, 242 - race, "Build Flying Machine");
+	if (type == 68) {
+		add_train(0, 40 + race, 242 - race, "Build Flying Machine");
+		add_train(1, 14 + race, 245 + race, race ? "Train Goblin Sappers" : "Train Demolition Squad");
+	}
 	if (type == 70) add_train(0, 42 + race, 243 + race, "Train Gryphon Rider");
 	if (type == 80) add_train(0, 10 + race, 229 - 2 * race, "Train Mage");
 }
@@ -4371,6 +4462,9 @@ static void update_commands(void) {
 	add_command(1, COMMAND_STOP, 0, stop_icon(u), 's', 341, "\x04S\x01top");
 	if (!(unit_info(u)->basic + unit_info(u)->pierce)) return; // the flying machine only looks around
 	add_command(2, COMMAND_ATTACK, 0, attack_icon(u), 'a', 342, "\x04""A\x01ttack");
+	bool sappers = true;
+	for (int k = 0; k < g->selected; k++) sappers &= is_sapper(g->unit[g->select[k]].type);
+	if (sappers) { add_command(8, COMMAND_DEMOLISH, 0, 142 + race, 'd', 354, "\x04""D\x01""emolish"); return; }
 	if (!workers) { // patrol and stand ground are not supported yet
 		add_command(3, COMMAND_UNUSED, 0, 178 + race, 'p', 352, "\x04P\x01""atrol");
 		add_command(4, COMMAND_UNUSED, 0, 180 + race, 't', 351, "S\x04t\x01""and Ground");
@@ -4425,6 +4519,7 @@ static bool is_active(const int command) {
 		case COMMAND_STOP: return u->order == ORDER_STOP;
 		case COMMAND_MOVE: return u->order == ORDER_MOVE;
 		case COMMAND_ATTACK: return u->order == ORDER_ATTACK || u->order == ORDER_WALL;
+		case COMMAND_DEMOLISH: return u->order == ORDER_DEMOLISH;
 		case COMMAND_HARVEST: case COMMAND_RETURN: return u->order == ORDER_HARVEST || u->order == ORDER_RETURN || u->order == ORDER_DEPOT;
 		default: return false;
 	}
@@ -4816,6 +4911,12 @@ static void order_unit(const int i, const int command, const int x, const int y,
 	const unit_t *t = target >= 0 ? &g->unit[target] : nullptr;
 	int order = command;
 	const bool platform = t && is_platform(t->type) && t->owner == u->owner && !t->built && is_tanker(u->type);
+	if (is_sapper(u->type) && order == COMMAND_SMART) order = t && are_enemies(u, t) && !is_flyer(t->type) ? COMMAND_DEMOLISH : t ? COMMAND_SMART : COMMAND_MOVE;
+	if (order == COMMAND_DEMOLISH) {
+		const bool aimed = t && !is_flyer(t->type) && !is_inert(t->type);
+		if (is_sapper(u->type)) set_order(u, ORDER_DEMOLISH, aimed ? -1 : x, aimed ? -1 : y, aimed ? target : -1);
+		return;
+	}
 	// walls are attacked with the attack command, enemy walls with a simple click too
 	const int wall = !t && knows(u->owner, y * g->width + x) ? wall_at(x, y) : 0;
 	if (wall && (order == COMMAND_ATTACK || (order == COMMAND_SMART && wall != side_of(u->owner) + 1))) { set_order(u, ORDER_WALL, x, y, -1); return; }
@@ -4911,7 +5012,7 @@ static void run_command(const int slot) {
 	unit_t *u = &g->unit[g->select[0]];
 	switch (c.command) {
 		case COMMAND_STOP: issue_selected(DO_STOP, 0, 0, 0, -1); break;
-		case COMMAND_MOVE: case COMMAND_ATTACK: case COMMAND_HARVEST: g->targeting = c.command; break;
+		case COMMAND_MOVE: case COMMAND_ATTACK: case COMMAND_HARVEST: case COMMAND_DEMOLISH: g->targeting = c.command; break;
 		case COMMAND_RETURN: issue_selected(DO_RETURN, 0, 0, 0, -1); break;
 		case COMMAND_PAGE: g->page = c.arg; break;
 		case COMMAND_PLACE: if (can_pay(g->player, info(c.arg))) g->place = c.arg; break;
@@ -6367,6 +6468,7 @@ static void update_game(void) {
 	if (g->message_ticks) g->message_ticks--;
 	if (g->mark_ticks) g->mark_ticks--;
 	update_missiles();
+	update_blasts();
 	if (g->target_ticks) g->target_ticks--;
 	for (int i = 0; i < g->units; i++) if (g->unit[i].used) update_unit(i);
 	update_computer();

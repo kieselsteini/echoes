@@ -143,11 +143,11 @@ The flags of a group are the same as those of the `SQM ` chunk of the maps (comp
 The engine reads the sand from them. In the original maps no building stands on sand; shipyards, refineries and
 foundries only cover coast and water.
 
-### Forest
+### Forest and rocks
 
-The groups `0x07` and `0x70` to `0x7D` hold the trees. Their megatiles have consecutive numbers (102 to 136 for winter).
+The groups `0x07` and `0x70` to `0x7D` hold the trees, `0x08` and `0x40` to `0x4D` the rocks. The megatiles of both have consecutive numbers (trees 102 to 136 for winter).
 
-When a tree is chopped, the surrounding forest changes. Entry 23 (entry 24 for a tileset with more forest tiles) of `MAINDAT.WAR` describes how:
+When a tree is chopped or blown up, the surrounding forest changes, and rocks do the same. The sixth entry of a tileset (7 forest, 15 wasteland, 23 winter) describes how for trees, the seventh one (8, 16, 24) for rocks:
 
 - `u16 columns` (10), `u16 rows`, then `rows × columns` × `u16`
 - the row is the forest megatile, counted from 1
@@ -211,6 +211,7 @@ The data is organized as one table per property, indexed by the unit type:
 | 4096 | u8 | piercing damage |
 | 4206 | u8 | weapon upgrades count for the unit |
 | 4316 | u8 | armor upgrades count for the unit |
+| 4866 | u8 | action of the right mouse button, only for the 58 units: 1 attack, 2 move, 3 harvest, 4 haul oil, 5 demolish, 6 sail |
 
 ## Upgrade data
 
@@ -364,7 +365,7 @@ The game runs with 30 ticks per second. These values are not stored in the data 
 | 0 | unit data |
 | 1 | upgrade data |
 | 18–21 | winter tileset |
-| 23, 24 | forest tables |
+| 23, 24 | tables of the trees and rocks (winter) |
 | 45–48 | footman, grunt, peasant, peon |
 | 53, 54 | elven archer, troll axethrower |
 | 122, 123 | peasant, peon with lumber |
@@ -589,7 +590,20 @@ table of addresses at `0x819b0`. This gives the tech tree, the names of the huma
 | longbow, scouting, marksmanship | rangers |
 | healing, exorcism | paladins |
 
-The computer players have functions with the same conditions.
+The computer players have functions with the same conditions. Their inventor only trains flying machines, never a
+demolition squad.
+
+## Demolition
+
+The orders `0x14` (at a target or an obstacle) and `0x15` (on a free tile) of `WAR2.EXE` share the function `0x18d18`:
+
+- Rocks and trees disappear on the 8 tiles around the unit and on the 4 tiles two steps to the north, east, south and
+  west. Walls disappear on the 8 tiles only.
+- Every unit and building on the 8 tiles loses 200 hit points, regardless of its armor and its owner. What is still
+  there loses another 200, so that buildings lose 400.
+- The unit dies. The explosion is missile `0x17`: sprite 347 (full version), 16 frames.
+
+The speed of the explosion is *(assumed)*, and so is that a unit gives up if its target disappears on the way.
 
 ## Multiplayer menus
 
