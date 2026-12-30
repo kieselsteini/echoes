@@ -74,7 +74,8 @@ enum {
 	PATH_STEPS = 6, // steps calculated in advance
 	PATH_LIMIT = 10, // number of path searches per side and step
 	GROUP_COUNT = 10, // number of hot key groups
-	ORDER_MEMBERS = (HOUSE_COUNT * HOUSE_MOVERS + MOVER_COUNT + 7) / 8, // bytes for a set of movers
+	MOVER_SLOTS = HOUSE_COUNT * HOUSE_MOVERS + MOVER_COUNT, // all movers of a side, houses first
+	ORDER_MEMBERS = (MOVER_SLOTS + 7) / 8, // bytes for a set of movers
 
 	LEVEL_COUNT = 25, // levels in the campaign
 	LEVEL_FIRST = 15, // the first level
@@ -403,6 +404,15 @@ static const char *strf(const char *fmt, ...) {
 	return buffer;
 }
 
+// return the path of a file inside the preferences directory of the user
+static bool pref_file(char *path, const size_t size, const char *name) {
+	char *folder = SDL_GetPrefPath("echoes", "victory");
+	if (!folder) return false;
+	const bool fits = SDL_snprintf(path, size, "%s%s", folder, name) < (int)size;
+	SDL_free(folder);
+	return fits;
+}
+
 // load a file of the original game
 static uint8_t *load_file(const char *name, const size_t minimum, size_t *size) {
 	char path[2048];
@@ -663,6 +673,11 @@ static sprite_t fallen_sprite(const int kind, const int i) {
 static sprite_t shot_sprite(const int type, const int dx, const int dy) {
 	const int weapon = type == ARCHER ? 0 : type == PRIESTESS ? 1 : type == PRIEST ? 2 : 3;
 	return (sprite_t){ 5, dx ? 240 : 256, weapon * 42 + (dy + 1) * 14, 16, 14 };
+}
+
+// check if a mover can use magic spells
+static inline bool is_caster(const int type) {
+	return (type == PRIESTESS) || (type == PRIEST);
 }
 
 // check if a mover needs more space for its attack
@@ -1087,6 +1102,15 @@ static inline bool in_view(const int x, const int y) { return in_sight(state.gam
 // check if a side is limited by the fog of war (the computer always knows everything like in the original)
 static inline bool is_limited(const int side) { return state.world.fog && !is_computer(side); }
 
+// call a function for all tiles around an object of the given size, the corners are left out
+static void each_around(const int side, const int x, const int y, const int size, const int radius, void (*func)(int side, int x, int y)) {
+	const int last = size - 1 + radius;
+	for (int i = -radius; i <= last; ++i) for (int j = -radius; j <= last; ++j) {
+		if (((i == -radius) || (i == last)) && ((j == -radius) || (j == last))) continue;
+		func(side, x + i, y + j);
+	}
+}
+
 // let a side see a tile for some time
 static void give_glimpse(const int side, const int x, const int y, const int steps) {
 	if (!is_limited(side) || !on_map(x, y)) return;
@@ -1323,10 +1347,7 @@ static void start_shot(shot_t *s, const int x, const int y, const int tx, const 
 static void mover_reveal(mover_t *m) {
 	state.world.place[m->x][m->y] = m->id;
 	const int r = m->type == ARCHER ? 4 : (m->type == SPEARMAN) || (m->type == PRIESTESS) ? 3 : 2;
-	for (int i = -r; i <= r; ++i) for (int j = -r; j <= r; ++j) {
-		if ((abs(i) == r) && (abs(j) == r)) continue;
-		reveal(m->side, m->x + i, m->y + j);
-	}
+	each_around(m->side, m->x, m->y, 1, r, reveal);
 }
 
 // create a new mover
@@ -1705,7 +1726,7 @@ static void update_mover(mover_t *m) {
 	// regeneration
 	m->acting = 0; m->phase = 0;
 	if ((terrain == TERRAIN_HEAL) && (m->hp < m->maxhp)) m->hp++;
-	if (((m->type == PRIESTESS) || (m->type == PRIEST) || (m->type == SNAKE)) && (m->magic < 100)) m->magic++;
+	if ((is_caster(m->type) || (m->type == SNAKE)) && (m->magic < 100)) m->magic++;
 	if ((m->type == SNAKE) && (m->magic > 9) && (m->hp < 25)) { m->hp++; m->magic -= 10; }
 
 	// execute the command
@@ -1875,35 +1896,61 @@ static void update_house(house_t *h) {
 	if (h->anim == 3) state.world.terrain[h->x + frame->x][h->y + frame->y] = frame->first;
 }
 
+// what a house offers in one of its slots: something to build or a new mover
+typedef struct slot_t {
+	uint8_t build, icon; // input mode and button for building
+	bool produce;
+	uint8_t mover; // type of the produced mover
+} slot_t;
+
+// the five slots of every house, the house for a build mode is MODE_BARN + type - HOUSE_BARN
+static const slot_t house_slots[HOUSE_KNIGHT + 1][6] = {
+	[HOUSE_MAIN] = {
+		[1] = { .build = MODE_ROAD }, // drawn with a road tile instead of a button
+		[3] = { .build = MODE_BARN, .icon = 9 },
+		[4] = { .build = MODE_BARN + HOUSE_HUNTER - HOUSE_BARN, .icon = 10 },
+		[5] = { .build = MODE_BARN + HOUSE_PRIEST - HOUSE_BARN, .icon = 11 },
+	},
+	[HOUSE_BARN] = { [2] = { .produce = true, .mover = COW } },
+	[HOUSE_HUNTER] = {
+		[2] = { .produce = true, .mover = AXEMAN },
+		[3] = { .produce = true, .mover = ARCHER },
+		[5] = { .build = MODE_BARN + HOUSE_FIGHTER - HOUSE_BARN, .icon = 12 },
+	},
+	[HOUSE_PRIEST] = { [3] = { .produce = true, .mover = PRIESTESS }, [5] = { .produce = true, .mover = PRIEST } },
+	[HOUSE_FIGHTER] = {
+		[1] = { .build = MODE_FENCE, .icon = 14 },
+		[3] = { .produce = true, .mover = SWORDSMAN },
+		[4] = { .produce = true, .mover = SPEARMAN },
+		[5] = { .build = MODE_KNIGHT, .icon = 13 },
+	},
+	[HOUSE_KNIGHT] = { [5] = { .produce = true, .mover = COMMANDER } },
+};
+
+// return a slot of the house, it is empty when there is nothing to offer
+static slot_t house_slot(const house_t *h, const int slot) {
+	if (!within(h->type, HOUSE_MAIN, HOUSE_KNIGHT) || !within(slot, 1, 5)) return (slot_t){};
+	return house_slots[h->type][slot];
+}
+
 // return the build mode for a slot of the house (0 = produce a mover)
 static int house_action(const house_t *h, const int slot) {
-	switch (h->type) {
-		case HOUSE_MAIN: return slot > 2 ? slot + 1 : slot == 1 ? MODE_ROAD : MODE_SELECT;
-		case HOUSE_BARN: return slot == 2 ? 0 : MODE_SELECT;
-		case HOUSE_HUNTER: return slot == 5 ? 7 : (slot == 2) || (slot == 3) ? 0 : MODE_SELECT;
-		case HOUSE_PRIEST: return (slot == 5) || (slot == 3) ? 0 : MODE_SELECT;
-		case HOUSE_FIGHTER: return slot == 5 ? MODE_KNIGHT : (slot == 4) || (slot == 3) ? 0 : slot == 1 ? MODE_FENCE : MODE_SELECT;
-		case HOUSE_KNIGHT: return slot == 5 ? 0 : MODE_SELECT;
-	}
-	return MODE_SELECT;
+	const slot_t s = house_slot(h, slot);
+	return s.produce ? 0 : s.build ? s.build : MODE_SELECT;
+}
+
+// return the milk which is necessary for a slot of a house (also used for buildings)
+static inline int slot_cost(const int slot) {
+	return slot * 200 + 50;
 }
 
 // produce a new mover and return its costs
 static int house_produce(house_t *h, const int slot) {
 	if ((h->state != HOUSE_DONE) || (h->count >= h->capacity)) return 0;
-	int nr = -1, type = -1, cost = slot * 200 + 50;
+	const slot_t product = house_slot(h, slot);
+	int nr = -1;
 	for (int i = HOUSE_MOVERS - 1; i >= 0; --i) if (!h->movers[i].exist) nr = i;
-	switch (h->type * 10 + slot) {
-		case 22: type = COW; break;
-		case 32: type = AXEMAN; break;
-		case 33: type = ARCHER; break;
-		case 43: type = PRIESTESS; break;
-		case 45: type = PRIEST; break;
-		case 53: type = SWORDSMAN; break;
-		case 54: type = SPEARMAN; break;
-		case 65: type = COMMANDER; break;
-	}
-	if ((nr < 0) || (type < 0)) return 0;
+	if ((nr < 0) || !product.produce) return 0;
 
 	// find a place next to the house
 	int px = 0, py = 0;
@@ -1913,10 +1960,10 @@ static int house_produce(house_t *h, const int slot) {
 	}
 	if (!px || !py) return 0;
 	mover_t *m = &h->movers[nr];
-	mover_create(m, h->id + 4 + nr, h->side, type, px, py, 0);
-	if (type == COW) { m->hx = h->x; m->hy = h->y + 2; }
+	mover_create(m, h->id + 4 + nr, h->side, product.mover, px, py, 0);
+	if (product.mover == COW) { m->hx = h->x; m->hy = h->y + 2; }
 	if (!is_computer(h->side)) { mover_command(m, CMD_MOVE); mover_goto(m, h->x - 2, h->y + 4); }
-	return cost;
+	return slot_cost(slot);
 }
 
 
@@ -1925,6 +1972,20 @@ static int house_produce(house_t *h, const int slot) {
 // return the selected mover
 static mover_t *get_mover(player_t *p, const int nr, const int index) {
 	return nr < NR_FREE ? &p->houses[nr].movers[index] : &p->movers[index];
+}
+
+// return the "house number" and the index for a number between 0 and MOVER_SLOTS
+static inline int slot_nr(const int slot) { return mini(slot / HOUSE_MOVERS, NR_FREE); }
+static inline int slot_index(const int slot) { return slot - slot_nr(slot) * HOUSE_MOVERS; }
+static inline mover_t *slot_mover(player_t *p, const int slot) { return get_mover(p, slot_nr(slot), slot_index(slot)); }
+
+// find the mover which belongs to a value of the "place" layer, houses and things are no movers
+static bool place_mover(const int place, select_t *s) {
+	if (!is_owned(place)) return false;
+	const int number = place & 255, nr = number / 10, rest = number % 10;
+	if ((nr < HOUSE_COUNT) && (rest < 4)) return false;
+	*s = (select_t){ .side = (place >> 8) - 1, .mover = true, .nr = mini(nr, NR_FREE), .index = nr < HOUSE_COUNT ? rest - 4 : clampi(number - 200, 0, MOVER_COUNT - 1) };
+	return true;
 }
 
 // call a function for all movers of a side
@@ -1950,11 +2011,6 @@ static bool can_build(const int side, const int mode, const int x, const int y, 
 		if (is_bridge(terrain) || is_house(terrain)) return false;
 	}
 	return true;
-}
-
-// return the number of a mover inside a set
-static inline int member_bit(const int nr, const int index) {
-	return nr * HOUSE_MOVERS + index;
 }
 
 // give the current order to a single mover
@@ -1998,7 +2054,7 @@ static void order_build(player_t *p) {
 	} else {
 		int nr = -1;
 		for (int i = 0; i < HOUSE_COUNT; ++i) if (p->houses[i].state == HOUSE_NONE) nr = i;
-		const int cost = mini(p->order.cmd - 1, 5) * 200 + 50;
+		const int cost = slot_cost(mini(p->order.cmd - 1, 5));
 		if ((nr < 0) || (p->milk < cost)) return;
 		house_create(&p->houses[nr], x, y, p->order.cmd - 2, false, p->side, nr);
 		p->milk -= cost; show_building(p, x, y, 3);
@@ -2015,14 +2071,13 @@ static void update_player(player_t *p) {
 			if (p->order.cmd == 1) { // repair
 				if (p->milk < 250) break;
 				if (h->hp < h->maxhp) { p->milk -= 250; h->hp = mini(h->hp + 30, h->maxhp); }
-			} else if (p->milk >= p->order.cmd * 200 + 50) p->milk -= house_produce(h, p->order.cmd);
+			} else if (p->milk >= slot_cost(p->order.cmd)) p->milk -= house_produce(h, p->order.cmd);
 			break;
 		case ORDER_MOVER: order_mover(p, get_mover(p, p->order.nr, p->order.index)); break;
 		case ORDER_BUILD: order_build(p); break;
 		case ORDER_GROUP:
-			for (int nr = 0; nr <= NR_FREE; ++nr) for (int i = 0; i < (nr < NR_FREE ? HOUSE_MOVERS : MOVER_COUNT); ++i) {
-				const int bit = member_bit(nr, i);
-				if (p->order.members[bit >> 3] & (1 << (bit & 7))) order_mover(p, get_mover(p, nr, i));
+			for (int slot = 0; slot < MOVER_SLOTS; ++slot) {
+				if (p->order.members[slot >> 3] & (1 << (slot & 7))) order_mover(p, slot_mover(p, slot));
 			}
 			break;
 	}
@@ -2049,24 +2104,20 @@ static void update_player(player_t *p) {
 	display and for the mouse, it never has an influence on the game itself.
 */
 
+// mark a tile as visible at the moment
+static void see_tile(const int side, const int x, const int y) {
+	if (on_map(x, y)) state.world.sight[x][y] |= side;
+}
+
 // let a mover see its surrounding
 static void see_mover(mover_t *m) {
-	if (m->exist != 1) return;
-	const int r = m->sight;
-	for (int i = -r; i <= r; ++i) for (int j = -r; j <= r; ++j) {
-		if (((abs(i) == r) && (abs(j) == r)) || !on_map(m->x + i, m->y + j)) continue;
-		state.world.sight[m->x + i][m->y + j] |= m->side;
-	}
+	if (m->exist == 1) each_around(m->side, m->x, m->y, 1, m->sight, see_tile);
 }
 
 // let a house see its surrounding
 static void see_house(const house_t *h) {
 	if ((h->state == HOUSE_NONE) || (h->state == HOUSE_RUIN)) return;
-	const int r = HOUSE_SIGHT;
-	for (int i = -r; i <= r + 2; ++i) for (int j = -r; j <= r + 2; ++j) {
-		if (((i == -r) || (i == r + 2)) && ((j == -r) || (j == r + 2))) continue;
-		if (on_map(h->x + i, h->y + j)) state.world.sight[h->x + i][h->y + j] |= h->side;
-	}
+	each_around(h->side, h->x, h->y, 3, HOUSE_SIGHT, see_tile);
 }
 
 // calculate the visible tiles for all human players
@@ -2089,8 +2140,9 @@ static void update_sight(void) {
 // remember the current state of a tile, but no movers and no fire
 static void remember(const int x, const int y) {
 	const auto w = &state.world;
-	const int place = w->place[x][y], number = place & 255, seen = w->seen[x][y];
-	const bool mover = is_owned(place) && ((number % 10 > 3) || (number / 10 >= HOUSE_COUNT));
+	const int place = w->place[x][y], seen = w->seen[x][y];
+	select_t found;
+	const bool mover = place_mover(place, &found);
 	state.game.memory[x][y] = (tile_t){ .terrain = w->terrain[x][y], .place = mover ? PLACE_FREE : place, .seen = seen > SEEN_ASH ? SEEN_YES : seen, .known = true };
 }
 
@@ -2579,10 +2631,8 @@ static void sync_game(stream_t *s, char name[SAVE_NAME + 1]) {
 
 // return the file name for a save game inside the directory of the user
 static const char *save_path(const int slot) {
-	char *folder = SDL_GetPrefPath("echoes", "victory");
-	const char *path = folder ? strf("%sSAVE.%03d", folder, slot + 1) : "";
-	SDL_free(folder);
-	return path;
+	static char path[2048];
+	return pref_file(path, sizeof(path), strf("SAVE.%03d", slot + 1)) ? path : "";
 }
 
 // read the names of all save games
@@ -2651,7 +2701,7 @@ static bool can_command(void) {
 static int command_slot(const mover_t *m) {
 	if (!is_mine(m->side)) return 0;
 	if ((m->type == AXEMAN) && (m->cmd == CMD_BUILD)) return 2;
-	if (((m->type == PRIESTESS) || (m->type == PRIEST)) && (m->cmd == CMD_STORM)) return 2;
+	if (is_caster(m->type) && (m->cmd == CMD_STORM)) return 2;
 	return (m->type != COW) && (m->cmd == CMD_GUARD) ? 1 : 0;
 }
 
@@ -2678,11 +2728,12 @@ static void select_place(int x, int y) {
 	}
 	const int place = state.world.place[x][y];
 	if (!is_owned(place) || !in_view(x, y)) return;
-	const int side = (place >> 8) - 1, number = place & 255, nr = number / 10, rest = number % 10;
+	const int side = (place >> 8) - 1;
 	unselect();
 	state.game.mode = MODE_SELECT;
-	if ((rest > 3) || (nr >= HOUSE_COUNT)) {
-		state.game.select = (select_t){ .side = side, .mover = true, .nr = mini(nr, NR_FREE), .index = nr < HOUSE_COUNT ? rest - 4 : clampi(number - 200, 0, MOVER_COUNT - 1) };
+	select_t found;
+	if (place_mover(place, &found)) {
+		state.game.select = found;
 		mover_t *m = selected_mover();
 		m->selected = true;
 		if (side == state.game.side) {
@@ -2692,7 +2743,7 @@ static void select_place(int x, int y) {
 		} else if (within(m->type, AXEMAN, COMMANDER)) cue_here(m->type == PRIESTESS ? 34 : 35 + (x & 3));
 		state.game.slot = command_slot(m);
 	} else {
-		state.game.select = (select_t){ .side = side, .nr = nr };
+		state.game.select = (select_t){ .side = side, .nr = (place & 255) / 10 };
 		state.game.slot = 0;
 		cue_here(19);
 	}
@@ -2707,10 +2758,11 @@ static void select_box(void) {
 	if ((x1 == x2) && (y1 == y2)) return;
 	int count = 0;
 	for (int x = maxi(x1, 1); x <= mini(x2, MAP_MAX); ++x) for (int y = maxi(y1, 1); y <= mini(y2, MAP_MAX); ++y) {
-		const int place = state.world.place[x][y], number = place & 255, nr = number / 10, rest = number % 10;
-		if (!is_own(place) || ((rest < 4) && (nr < HOUSE_COUNT))) continue;
+		const int place = state.world.place[x][y];
+		select_t found;
+		if (!is_own(place) || !place_mover(place, &found)) continue;
 		if (!count++) unselect();
-		state.game.select = (select_t){ .side = state.game.side, .mover = true, .nr = mini(nr, NR_FREE), .index = nr < HOUSE_COUNT ? rest - 4 : clampi(number - 200, 0, MOVER_COUNT - 1) };
+		state.game.select = found;
 		selected_mover()->selected = true;
 	}
 	if (!count) return;
@@ -2726,9 +2778,9 @@ static void store_group(const int number) {
 	auto group = &state.game.groups[number];
 	group->select = state.game.select; group->count = 0;
 	player_t *p = own_player();
-	for (int nr = 0; nr <= NR_FREE; ++nr) for (int i = 0; i < (nr < NR_FREE ? HOUSE_MOVERS : MOVER_COUNT); ++i) {
-		if (!get_mover(p, nr, i)->selected || (group->count >= GROUP_COUNT)) continue;
-		group->members[group->count][0] = nr; group->members[group->count++][1] = i;
+	for (int slot = 0; slot < MOVER_SLOTS; ++slot) {
+		if (!slot_mover(p, slot)->selected || (group->count >= GROUP_COUNT)) continue;
+		group->members[group->count][0] = slot_nr(slot); group->members[group->count++][1] = slot_index(slot);
 	}
 }
 
@@ -2778,9 +2830,8 @@ static void give_order(const int cmd, const int x, const int y) {
 		.kind = state.game.group ? ORDER_GROUP : ORDER_MOVER, .cmd = cmd, .nr = state.game.select.nr, .index = state.game.select.index,
 		.x = x, .y = y, .target = get_tile(x, y).place,
 	};
-	for (int nr = 0; nr <= NR_FREE; ++nr) for (int i = 0; i < (nr < NR_FREE ? HOUSE_MOVERS : MOVER_COUNT); ++i) {
-		const int bit = member_bit(nr, i);
-		if (get_mover(own_player(), nr, i)->selected) order.members[bit >> 3] |= 1 << (bit & 7);
+	for (int slot = 0; slot < MOVER_SLOTS; ++slot) {
+		if (slot_mover(own_player(), slot)->selected) order.members[slot >> 3] |= 1 << (slot & 7);
 	}
 	set_order(order);
 }
@@ -2808,14 +2859,14 @@ static void command_stop(void) {
 // select the destination for a spell
 static void command_storm(void) {
 	const mover_t *m = selected_mover();
-	if (!m || !is_mine(m->side) || ((m->type != PRIESTESS) && (m->type != PRIEST)) || (m->magic < 80)) return;
+	if (!m || !is_mine(m->side) || !is_caster(m->type) || (m->magic < 80)) return;
 	state.game.slot = 2; state.game.mode = MODE_STORM;
 }
 
 // use the shield or vision
 static void command_shield(void) {
 	const mover_t *m = selected_mover();
-	if (!m || !is_mine(m->side) || ((m->type != PRIESTESS) && (m->type != PRIEST))) return;
+	if (!m || !is_mine(m->side) || !is_caster(m->type)) return;
 	give_order(CMD_SHIELD, m->x, m->y);
 	state.game.slot = 3; state.game.slot_timer = 10;
 }
@@ -2824,7 +2875,7 @@ static void command_shield(void) {
 static void command_house(const int button) {
 	const house_t *h = selected_house();
 	const int slot = 6 - button;
-	if (own_player()->milk < slot * 200 + 50) return;
+	if (own_player()->milk < slot_cost(slot)) return;
 	state.game.slot = button; state.game.slot_timer = 0;
 	state.game.mode = house_action(h, slot);
 	cue_here(19);
@@ -3083,6 +3134,14 @@ static void draw_trees(void) {
 	}
 }
 
+// draw the four corners of a frame, dx and dy are the distances between them
+static void draw_frame(const int x, const int y, const int dx, const int dy, const uint8_t color) {
+	draw_color(x, y, button_sprite(1), DRAW_MASK, COL_PLAYER, color);
+	draw_color(x + dx, y, button_sprite(2), DRAW_MASK, COL_PLAYER, color);
+	draw_color(x + dx, y + dy, button_sprite(4), DRAW_MASK, COL_PLAYER, color);
+	draw_color(x, y + dy, button_sprite(3), DRAW_MASK, COL_PLAYER, color);
+}
+
 // draw the current selection
 static void draw_selection(void) {
 	const uint8_t color = state.game.select.side != state.game.side ? COL_ENEMY : COL_WHITE;
@@ -3090,12 +3149,7 @@ static void draw_selection(void) {
 	const mover_t *m = selected_mover();
 	if (m && (m->exist == 1) && mover_position(m, &x, &y)) draw_bracket(m, x, y, color);
 	const house_t *h = selected_house();
-	if (!h) return;
-	x = tile_x(h->x); y = tile_y(h->y);
-	draw_color(x, y, button_sprite(1), DRAW_MASK, COL_PLAYER, color);
-	draw_color(x + 32, y, button_sprite(2), DRAW_MASK, COL_PLAYER, color);
-	draw_color(x + 32, y + 28, button_sprite(4), DRAW_MASK, COL_PLAYER, color);
-	draw_color(x, y + 28, button_sprite(3), DRAW_MASK, COL_PLAYER, color);
+	if (h) draw_frame(tile_x(h->x), tile_y(h->y), 32, 28, color);
 }
 
 // copy an area from the background picture
@@ -3107,7 +3161,7 @@ static void draw_back(const int x1, const int y1, const int x2, const int y2) {
 static void draw_mover_slots(const mover_t *m) {
 	if (m->type == COW) return;
 	draw(275, 39, button_sprite(0), DRAW_MASK);
-	if ((m->type == PRIEST) || (m->type == PRIESTESS)) {
+	if (is_caster(m->type)) {
 		const int y = m->type == PRIEST ? 61 : 60;
 		const sprite_t s = shot_sprite(m->type, 0, 1);
 		if (m->magic >= 80) { draw(275, y, s, DRAW_MASK); draw(271, 59, s, DRAW_MASK); draw(279, 59, s, DRAW_MASK); }
@@ -3124,27 +3178,11 @@ static void draw_house_slots(const house_t *h) {
 	if (h->state != HOUSE_DONE) return;
 	for (int button = 1; button <= 5; ++button) {
 		const int slot = 6 - button, y = 19 + button * 20;
-		int icon = -1, type = -1;
-		if (milk < slot * 200 + 50) continue;
-		switch (h->type * 10 + slot) {
-			case 15: icon = 11; break;
-			case 14: icon = 10; break;
-			case 13: icon = 9; break;
-			case 11: draw(275, y, tile_sprite(40), DRAW_SOLID); break;
-			case 22: type = COW; break;
-			case 35: icon = 12; break;
-			case 33: type = ARCHER; break;
-			case 32: type = AXEMAN; break;
-			case 45: type = PRIEST; break;
-			case 43: type = PRIESTESS; break;
-			case 55: icon = 13; break;
-			case 54: type = SPEARMAN; break;
-			case 53: type = SWORDSMAN; break;
-			case 51: icon = 14; break;
-			case 65: type = COMMANDER; break;
-		}
-		if (icon >= 0) draw(275, y, button_sprite(icon), DRAW_SOLID);
-		if ((type >= 0) && spare) draw(275, y, mover_sprite(0, type, 0, 0), DRAW_MASK);
+		if (milk < slot_cost(slot)) continue;
+		const slot_t s = house_slot(h, slot);
+		if (s.build == MODE_ROAD) draw(275, y, tile_sprite(40), DRAW_SOLID);
+		if (s.icon) draw(275, y, button_sprite(s.icon), DRAW_SOLID);
+		if (s.produce && spare) draw(275, y, mover_sprite(0, s.mover, 0, 0), DRAW_MASK);
 	}
 }
 
@@ -3247,12 +3285,9 @@ static void draw_texts(void) {
 static void draw_build_cursor(const int mode) {
 	int x, y;
 	mouse_tile(&x, &y);
-	const int size = mode >= MODE_BARN ? 32 : 0, px = tile_x(x), py = tile_y(y), sy = size ? 28 : 0;
+	const bool house = mode >= MODE_BARN;
 	const uint8_t color = can_build(state.game.side + 1, mode, x, y, true) ? COL_WHITE : COL_ENEMY;
-	draw_color(px, py, button_sprite(1), DRAW_MASK, COL_PLAYER, color);
-	draw_color(px + size, py, button_sprite(2), DRAW_MASK, COL_PLAYER, color);
-	draw_color(px + size, py + sy, button_sprite(4), DRAW_MASK, COL_PLAYER, color);
-	draw_color(px, py + sy, button_sprite(3), DRAW_MASK, COL_PLAYER, color);
+	draw_frame(tile_x(x), tile_y(y), house ? 32 : 0, house ? 28 : 0, color);
 }
 
 // draw the cursor inside the game
@@ -3378,8 +3413,8 @@ static int check_goal(void) {
 static int check_duel(void) {
 	bool alive[2] = {};
 	for (int side = 0; side < 2; ++side) { // cows cannot win
-		for (int nr = 0; nr <= NR_FREE; ++nr) for (int i = 0; i < (nr < NR_FREE ? HOUSE_MOVERS : MOVER_COUNT); ++i) {
-			const mover_t *m = get_mover(&state.players[side], nr, i);
+		for (int slot = 0; slot < MOVER_SLOTS; ++slot) {
+			const mover_t *m = slot_mover(&state.players[side], slot);
 			alive[side] |= (m->exist == 1) && (m->type != COW);
 		}
 		for (int i = 0; i < HOUSE_COUNT; ++i) alive[side] |= state.players[side].houses[i].state == HOUSE_DONE;
@@ -3395,11 +3430,9 @@ static void update_specials(void) {
 		mover_create(&state.players[0].movers[1], PLACE_PLAYER + 201, 1, clampi(w->goal_value, 0, MOVER_TYPES - 1), w->guest_x, w->guest_y, 5);
 		w->guest_x = 0;
 	}
-	const int place = w->place[w->potion_x][w->potion_y];
-	if (!w->potion || !is_owned(place)) return;
-	const int number = place & 255, nr = number / 10, rest = number % 10;
-	if ((nr < HOUSE_COUNT) && (rest < 4)) return;
-	mover_t *m = get_mover(&state.players[(place >> 8) - 1], mini(nr, NR_FREE), nr < HOUSE_COUNT ? rest - 4 : clampi(number - 200, 0, MOVER_COUNT - 1));
+	select_t found;
+	if (!w->potion || !place_mover(w->place[w->potion_x][w->potion_y], &found)) return;
+	mover_t *m = get_mover(&state.players[found.side], found.nr, found.index);
 	if (m->type == BEAR) return;
 	m->type = BEAR; m->sight = 4; m->range = 1; m->damage = 5; m->armour = 1; m->maxhp = 50; m->hp = mini(m->hp, 50); m->maxdelay = 16; // you become a bear
 }
@@ -3420,9 +3453,9 @@ static void check_selection(void) {
 	if (m && (m->exist != 1)) {
 		const select_t old = state.game.select;
 		if (state.game.group) { // take another member of the group
-			for (int nr = 0; nr <= NR_FREE; ++nr) for (int i = 0; i < (nr < NR_FREE ? HOUSE_MOVERS : MOVER_COUNT); ++i) {
-				const mover_t *other = get_mover(own_player(), nr, i);
-				if (other->selected && (other->exist == 1)) state.game.select = (select_t){ .side = state.game.side, .mover = true, .nr = nr, .index = i };
+			for (int slot = 0; slot < MOVER_SLOTS; ++slot) {
+				const mover_t *other = slot_mover(own_player(), slot);
+				if (other->selected && (other->exist == 1)) state.game.select = (select_t){ .side = state.game.side, .mover = true, .nr = slot_nr(slot), .index = slot_index(slot) };
 			}
 		}
 		if ((old.nr == state.game.select.nr) && (old.index == state.game.select.index)) { unselect(); if (state.game.mode >= MODE_MOVE) state.game.mode = MODE_SELECT; }
@@ -3484,22 +3517,13 @@ static const char *settings_text(void) {
 		state.audio.sound_on, state.audio.music_on, state.audio.volume, state.game.scroll_speed, state.game.speed, state.game.fog);
 }
 
-// return the file for the settings inside the directory of the user
-static bool settings_path(char *path, const size_t size) {
-	char *folder = SDL_GetPrefPath("echoes", "victory");
-	if (!folder) return false;
-	const bool fits = SDL_snprintf(path, size, "%svictory.ini", folder) < (int)size;
-	SDL_free(folder);
-	return fits;
-}
-
 // store the settings when something was changed, the game does not depend on it
 static void save_settings(void) {
 	char path[2048];
 	const char *str = settings_text();
 	if (!state.core.settings[0] || !strcmp(state.core.settings, str)) return;
 	SDL_strlcpy(state.core.settings, str, sizeof(state.core.settings));
-	if (!settings_path(path, sizeof(path)) || !SDL_SaveFile(path, state.core.settings, strlen(state.core.settings))) SDL_Log("Could not store the settings: %s", SDL_GetError());
+	if (!pref_file(path, sizeof(path), "victory.ini") || !SDL_SaveFile(path, state.core.settings, strlen(state.core.settings))) SDL_Log("Could not store the settings: %s", SDL_GetError());
 }
 
 // load the settings, missing or invalid values are ignored
@@ -3507,7 +3531,7 @@ static void load_settings(void) {
 	char path[2048];
 	int values[] = { state.video.scale - 1, state.game.texts, state.audio.sound_on, state.audio.music_on, state.audio.volume, state.game.scroll_speed, state.game.speed, state.game.fog };
 	static const struct { const char *name; int maximum; } keys[] = { {"highres=", VIDEO_SCALE - 1}, {"texts=", 1}, {"sound=", 1}, {"music=", 1}, {"volume=", 5}, {"scroll=", 5}, {"speed=", 5}, {"fog=", 1} };
-	char *data = settings_path(path, sizeof(path)) ? SDL_LoadFile(path, nullptr) : nullptr;
+	char *data = pref_file(path, sizeof(path), "victory.ini") ? SDL_LoadFile(path, nullptr) : nullptr;
 	for (const char *line = data; line; line = strchr(line, '\n')) {
 		if (*line == '\n') ++line;
 		for (size_t i = 0; i < SDL_arraysize(keys); ++i) {
@@ -3575,8 +3599,8 @@ static uint32_t game_sum(void) {
 			const house_t *h = &p->houses[i];
 			sum = sum32(sum32(sum32(sum32(sum32(sum, h->state), h->type), h->hp), h->x), h->y);
 		}
-		for (int nr = 0; nr <= NR_FREE; ++nr) for (int i = 0; i < (nr < NR_FREE ? HOUSE_MOVERS : MOVER_COUNT); ++i) {
-			const mover_t *m = get_mover(p, nr, i);
+		for (int slot = 0; slot < MOVER_SLOTS; ++slot) {
+			const mover_t *m = slot_mover(p, slot);
 			if (!m->exist) continue;
 			const int values[] = {
 				m->id, m->exist, m->type, m->x, m->y, m->tx, m->ty, m->hp, m->magic, m->shield, m->cmd, m->next, m->target, m->keep, m->delay,
@@ -4398,6 +4422,11 @@ static void menu_text(const int y, const char *str) {
 	textbox(10, y + 2, 310, y + 16, str, COL_MENU);
 }
 
+// draw the blinking cursor behind a text
+static void draw_caret(const int x, const int y) {
+	if ((state.time.tick / 16) & 1) bar(x, y + 14, x + 6, y + 15, COL_MENU);
+}
+
 // draw a menu with five buttons
 static void draw_menu_scene(void) {
 	const auto s = &state.scene;
@@ -4416,7 +4445,7 @@ static void draw_menu_scene(void) {
 		set_clip(60, 0, 260, VIDEO_HEIGHT); // the end of a long name is visible
 		text(60 + width - text_width(state.net.address), y + 4, state.net.address, COL_MENU);
 		set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
-		if ((state.time.tick / 16) & 1) bar(60 + width, y + 14, 66 + width, y + 15, COL_MENU);
+		draw_caret(60 + width, y);
 	}
 	for (int i = 0; i < 5; ++i) {
 		const int y = button_y[i];
@@ -4426,7 +4455,7 @@ static void draw_menu_scene(void) {
 		if ((s->current == SCENE_SAVE) && (s->edit == i)) {
 			bar(110, y + 2, 217, y + 16, COL_BLACK);
 			text(112, y + 3, label, COL_MENU);
-			if ((state.time.tick / 16) & 1) bar(112 + text_width(label), y + 14, 118 + text_width(label), y + 15, COL_MENU);
+			draw_caret(112 + text_width(label), y);
 			continue;
 		}
 		textbox(99, y + 3, 225, y + 17, label, COL_BLACK);
@@ -4794,15 +4823,14 @@ static void update_video(void) {
 static void find_assets(const char *path) {
 	if (path) { SDL_strlcpy(state.core.path, path, sizeof(state.core.path)); return; }
 	const char *base = SDL_GetBasePath();
-	char *pref = SDL_GetPrefPath("echoes", "victory");
-	const char *roots[] = { ".", "data", base, pref }; // searched in this order
+	char pref[1024];
+	const char *roots[] = { ".", "data", base, pref_file(pref, sizeof(pref), "") ? pref : nullptr }; // searched in this order
 	bool found = false;
 	for (int i = 0; i < (int)SDL_arraysize(roots) && !found; i++) {
 		if (!roots[i]) continue;
 		SDL_strlcpy(state.core.path, roots[i], sizeof(state.core.path));
 		found = SDL_GetPathInfo(strf("%s/GRAF.DAT", roots[i]), nullptr);
 	}
-	SDL_free(pref);
 	if (!found) fail("Could not find GRAF.DAT in the current directory, ./data, next to the program or in the preferences directory");
 }
 
