@@ -20,6 +20,14 @@ This engine was created entirely with Claude Opus 5.6.
   <img src="screenshots/dungeon.png" width="50%" alt="A group of soldiers in a dungeon">
 </p>
 
+### High resolution and fog of war
+
+Both are optional and switched on in these pictures.
+
+| Human town | Orc town |
+| :---: | :---: |
+| ![Human town in high resolution with fog of war](screenshots/hires-human.png) | ![Orc town in high resolution with fog of war](screenshots/hires-orc.png) |
+
 ## Features
 
 - Human and orc campaigns with briefings and cutscenes
@@ -30,6 +38,7 @@ This engine was created entirely with Claude Opus 5.6.
 - Saving and loading with seven named slots and the original dialogs
 - An extra icon in the top bar showing the current and maximum number of units (the original bar has icons for lumber and gold only)
 - Optional high resolution: the map shows twice as much in each direction, the interface keeps its size (switch it in the options, key H)
+- Optional fog of war, not part of the original: explored areas outside of the view of your units and buildings are darkened, other units are hidden there and buildings are shown as you saw them last (switch it in the options, key F). It changes what you see and can click, the rules of the game stay the same
 - Original 320x200 picture in a 4:3 aspect ratio, resizable window and fullscreen
 
 ## Game data

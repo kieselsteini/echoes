@@ -40,6 +40,8 @@ enum {
 	VIDEO_HEIGHT = 200, // video height in pixels
 	SCREEN_HEIGHT = 240, // the 200 lines were stretched to a 4:3 screen, so pixels are higher than wide
 	VIDEO_SCALE = 2, // the frame buffer has this multiple of the resolution, for the map in high resolution
+	SHADE_RED = 1, FOG_LEVELS = 4, SHADES = SHADE_RED + 1 + FOG_LEVELS, // behind a dialog and steps into the fog of war
+	SIGHT = 5, FAR_SIGHT = 9, FAR_SIGHT_TICKS = 30 * 10, // radius of the view, the far seeing spell lasts 10 seconds
 
 	AUDIO_RATE = 22050, // audio mixing rate
 	AUDIO_BUFFER = 1024 * 2, // samples to keep queued
@@ -131,7 +133,7 @@ enum { GOAL_BUILD = 0x01, GOAL_DESTROY = 0x02, GOAL_RESCUE = 0x04, GOAL_SPARE = 
 static const int SPEEDS[] = { 40, 60, 80, 100, 130, 170, 220 }; // game speeds in percent, from slowest to fastest
 static const int SCROLLS[] = { 3, 5, 8, 12, 18 }; // scroll speeds in pixels per tick, from slowest to fastest
 enum { SPEED_NORMAL = 3, SCROLL_NORMAL = 2, VOLUME_STEP = 10 };
-enum { OPT_SPEED, OPT_MUSIC, OPT_SOUND, OPT_MOUSE, OPT_KEYS, OPT_COUNT, OPT_OK = OPT_COUNT * 2, OPT_CANCEL, OPT_HIRES }; // rows and buttons of the options
+enum { OPT_SPEED, OPT_MUSIC, OPT_SOUND, OPT_MOUSE, OPT_KEYS, OPT_COUNT, OPT_OK = OPT_COUNT * 2, OPT_CANCEL, OPT_HIRES, OPT_FOG }; // rows and buttons of the options
 enum { MODEM_MODE, MODEM_RACE, MODEM_MAP, MODEM_ROWS, MODEM_OK = MODEM_ROWS * 2, MODEM_CANCEL, MODEM_PHONE }; // rows and buttons of the connection dialog
 enum { INK_BLACK, INK_WHITE, INK_YELLOW, INK_RED, INK_GREEN, INK_GREY, INK_COUNT };
 enum { SAVES_CLOSED, SAVES_SAVE, SAVES_LOAD }; // dialog for the save games
@@ -229,6 +231,7 @@ static struct state_t {
 		bool mute_music, mute_sound; // switched with Ctrl+M and Ctrl+S
 		char address[64]; // the other computer of the last game
 		int hires; // the map is shown in high resolution
+		int fog; // fog of war: only the surrounding of the own units and buildings is visible
 	} options, old_options; // the old ones are restored by the cancel button
 	struct {
 		blob_t song;
@@ -244,7 +247,7 @@ static struct state_t {
 		SDL_Renderer *renderer;
 		SDL_Texture *texture;
 		uint8_t pixels[VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE]; // 8 bit frame buffer
-		bool shade[VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE]; // pixels behind a dialog are shown in red
+		uint8_t shade[VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE]; // 0 = normal, SHADE_RED behind a dialog, above: darkened by the fog of war
 		uint32_t output[VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE];
 		uint8_t rgb[256][3];
 		uint8_t ink[INK_COUNT];
@@ -268,6 +271,13 @@ static struct state_t {
 		char queue[8][16];
 		int count, index, after;
 	} flic;
+	struct {
+		bool ready; // the memory is filled
+		bool visible[MAP_CELLS];
+		uint32_t glimpse[MAP_CELLS]; // far seeing: visible until this tick
+		uint16_t tile[MAP_CELLS]; // last seen terrain
+		unit_t memory[UNITS_MAX]; // last seen buildings, at the same index as the units
+	} fog;
 	struct {
 		command_t queue[COMMANDS_MAX];
 		int count;
@@ -883,7 +893,7 @@ static inline void pset(const int x, const int y, const uint8_t color) {
 	const int zoom = state.video.zoom, stride = VIDEO_WIDTH * VIDEO_SCALE;
 	for (int v = 0, pos = (y * stride + x) * zoom; v < zoom; v++, pos += stride) for (int u = 0; u < zoom; u++) {
 		state.video.pixels[pos + u] = color;
-		state.video.shade[pos + u] = false;
+		state.video.shade[pos + u] = 0;
 	}
 }
 
@@ -1109,12 +1119,17 @@ static bool is_human(const int owner) { return owner < G.humans; }
 // check if a human player has already explored a cell
 static bool is_seen(const int owner, const int c) { return G.seen[c] & (1 << owner); }
 
+// check if a cell is inside of the sight radius around an area
+static bool in_radius(const int cx, const int cy, const int x, const int y, const int w, const int h, const int radius) {
+	const int dx = cx < x ? x - cx : maxi(cx - x - w + 1, 0), dy = cy < y ? y - cy : maxi(cy - y - h + 1, 0);
+	return dx * dx + dy * dy <= radius * radius + 1;
+}
+
 // explore the map around a position, computer players know everything
 static void reveal(const int owner, const int x, const int y, const int w, const int h, const int radius) {
 	if (!is_human(owner)) return;
 	for (int cy = maxi(y - radius, 0); cy < mini(y + h + radius, MAP_SIZE); cy++) for (int cx = maxi(x - radius, 0); cx < mini(x + w + radius, MAP_SIZE); cx++) {
-		const int dx = cx < x ? x - cx : maxi(cx - x - w + 1, 0), dy = cy < y ? y - cy : maxi(cy - y - h + 1, 0);
-		if (dx * dx + dy * dy <= radius * radius + 1) G.seen[cell_at(cx, cy)] |= (uint8_t)(1 << owner);
+		if (in_radius(cx, cy, x, y, w, h, radius)) G.seen[cell_at(cx, cy)] |= (uint8_t)(1 << owner);
 	}
 }
 
@@ -1284,10 +1299,78 @@ static inline int detail(void) { return state.options.hires ? VIDEO_SCALE : 1; }
 static inline int view_w(void) { return VIEW_W * detail(); }
 static inline int view_h(void) { return VIEW_H * detail(); }
 
+// check if a cell can be seen right now
+static bool is_visible(const int c) { return state.options.fog ? state.fog.visible[c] : is_seen(ME, c); }
+
+// check if a unit or building can be seen right now
+static bool is_shown(const unit_t *u) {
+	if (!state.options.fog || u->owner == ME) return true;
+	for (int y = u->y; y < u->y + UNITS[u->type].h; y++) for (int x = u->x; x < u->x + UNITS[u->type].w; x++) if (on_map(x, y) && state.fog.visible[cell_at(x, y)]) return true;
+	return false;
+}
+
+// check if the remembered building is still standing
+static bool is_standing(const int i) {
+	const unit_t *u = &G.unit[i], *m = &state.fog.memory[i];
+	return m->used && is_alive(u) && u->gen == m->gen;
+}
+
+// return the index of the remembered building on a cell or -1
+static int remembered_at(const int x, const int y) {
+	for (int i = 0; i < UNITS_MAX; i++) {
+		const unit_t *m = &state.fog.memory[i];
+		if (m->used && x >= m->x && y >= m->y && x < m->x + UNITS[m->type].w && y < m->y + UNITS[m->type].h) return i;
+	}
+	return -1;
+}
+
+// the far seeing spell shows an area for some time
+static void fog_glimpse(const int x, const int y) {
+	for (int cy = 0; cy < MAP_SIZE; cy++) for (int cx = 0; cx < MAP_SIZE; cx++)
+		if (in_radius(cx, cy, x, y, 1, 1, FAR_SIGHT)) state.fog.glimpse[cell_at(cx, cy)] = G.clock + FAR_SIGHT_TICKS;
+}
+
+// calculate the visible cells and remember what is there
+static void update_fog(void) {
+	if (!state.options.fog) return;
+	for (int c = 0; c < MAP_CELLS; c++) state.fog.visible[c] = state.fog.glimpse[c] > G.clock;
+	for (int i = 0; i < UNITS_MAX; i++) {
+		const unit_t *u = &G.unit[i];
+		if (!is_alive(u) || u->hidden || u->owner != ME) continue;
+		const int w = UNITS[u->type].w, h = UNITS[u->type].h;
+		for (int y = maxi(u->y - SIGHT, 0); y < mini(u->y + h + SIGHT, MAP_SIZE); y++) for (int x = maxi(u->x - SIGHT, 0); x < mini(u->x + w + SIGHT, MAP_SIZE); x++)
+			if (in_radius(x, y, u->x, u->y, w, h, SIGHT)) state.fog.visible[cell_at(x, y)] = true;
+	}
+
+	// explored parts are remembered with their current state when the fog starts
+	const bool start = !state.fog.ready;
+	for (int c = 0; c < MAP_CELLS; c++) if (start || state.fog.visible[c]) state.fog.tile[c] = G.tile[c];
+	for (int i = 0; i < UNITS_MAX; i++) {
+		const unit_t *u = &G.unit[i];
+		unit_t *m = &state.fog.memory[i];
+		if (start) m->used = 0;
+		if (is_alive(u) && is_building(u)) {
+			bool see = is_shown(u);
+			if (start) for (int y = u->y; y < u->y + UNITS[u->type].h; y++) for (int x = u->x; x < u->x + UNITS[u->type].w; x++) see |= on_map(x, y) && is_seen(ME, cell_at(x, y));
+			if (see) { *m = *u; continue; }
+		}
+		// forget destroyed buildings as soon as their place is visible
+		if (m->used && !is_standing(i)) for (int y = m->y; y < m->y + UNITS[m->type].h; y++) for (int x = m->x; x < m->x + UNITS[m->type].w; x++)
+			if (on_map(x, y) && state.fog.visible[cell_at(x, y)]) m->used = 0;
+	}
+	state.fog.ready = true;
+
+	// units which have disappeared are not selected anymore
+	for (int i = 0; i < SELECT_MAX; i++) {
+		const unit_t *u = unit_of(state.ui.select[i]);
+		if (u && !is_shown(u)) state.ui.select[i] = 0;
+	}
+}
+
 // check if a sound or effect would be noticed by the player
 static bool on_screen(const int x, const int y) {
 	const int px = x * TILE - G.cam_x, py = y * TILE - G.cam_y;
-	return px > -48 && py > -48 && px < view_w() + 16 && py < view_h() + 16 && on_map(x, y) && is_seen(ME, cell_at(x, y));
+	return px > -48 && py > -48 && px < view_w() + 16 && py < view_h() + 16 && on_map(x, y) && is_visible(cell_at(x, y));
 }
 static void sound_at(const int x, const int y, const int slot) {
 	if (on_screen(x, y)) play_sound(G.race[ME], slot);
@@ -1624,7 +1707,7 @@ static bool cast_spell(unit_t *u, const int spell, const int x, const int y) {
 				spawn_shot(RES_SPR_HEAL, x * TILE + 8, y * TILE + 8, 24);
 			}
 			break;
-		case 4: reveal(u->owner, x, y, 1, 1, 9); break;
+		case 4: reveal(u->owner, x, y, 1, 1, FAR_SIGHT); if (u->owner == ME) fog_glimpse(x, y); break;
 		case 5:
 			if (!t || is_building(t)) return deny(u->owner, "Cannot cast on buildings.");
 			if (orc) { t->shield = TICK_RATE * 15; t->hp = (int16_t)maxi(t->hp / 2, 1); } else t->invisible = TICK_RATE * 40;
@@ -2472,7 +2555,7 @@ static void load_setup(const setup_t *setup) {
 	G.cam_x = clampi(G.cam_x - (view_w() - VIEW_W) / 2, 0, MAP_SIZE * TILE - view_w());
 	G.cam_y = clampi(G.cam_y - (view_h() - VIEW_H) / 2, 0, MAP_SIZE * TILE - view_h());
 	memset(state.ui.select, 0, sizeof(state.ui.select));
-	state.ui.page = state.ui.action = 0; state.ui.menu = state.ui.typing = false; state.ui.saves = SAVES_CLOSED; state.ui.status[0] = 0; state.ui.help_time = 0;
+	state.ui.page = state.ui.action = 0; state.ui.menu = state.ui.typing = false; state.ui.saves = SAVES_CLOSED; memset(&state.fog, 0, sizeof(state.fog)); state.ui.status[0] = 0; state.ui.help_time = 0;
 	state.ui.gold = G.gold[ME]; state.ui.wood = G.wood[ME];
 	stop_sounds();
 	play_music(rd16(b, 0xc8));
@@ -2894,7 +2977,8 @@ static void load_options(void) {
 		for (int i = 0; i < OPT_COUNT; i++) state.options.value[i] = clampi(o->value[i], 0, option_max(i));
 		state.options.mute_music = o->mute_music; state.options.mute_sound = o->mute_sound;
 		if (size >= offsetof(struct options_t, hires)) SDL_strlcpy(state.options.address, o->address, strnlen(o->address, sizeof(o->address) - 1) + 1); // older files have no address
-		if (size == sizeof(*o)) state.options.hires = o->hires != 0;
+		if (size >= offsetof(struct options_t, fog)) state.options.hires = o->hires != 0;
+		if (size == sizeof(*o)) state.options.fog = o->fog != 0;
 	}
 	SDL_free(o);
 }
@@ -2953,6 +3037,7 @@ static int draw_options(void) {
 	if (draw_button(RES_BUTTON_SMALL, x + 83, y + 113, dialog_text(RES_TXT_OPTIONS, 7))) hover = OPT_CANCEL;
 	// not part of the original: the dialog has no room for another row
 	if (draw_button(RES_BUTTON, x + 20, y + 140, state.options.hires ? "@1H@2igh-Res: On" : "@1H@2igh-Res: Off")) hover = OPT_HIRES;
+	if (draw_button(RES_BUTTON, x + 20, y + 157, state.options.fog ? "@1F@2og of War: On" : "@1F@2og of War: Off")) hover = OPT_FOG;
 	return hover;
 }
 
@@ -2961,8 +3046,9 @@ static void options_select(const int i) {
 	if (i < 0) return;
 	if (i < OPT_OK) change_option(i / 2, i & 1 ? 1 : -1, false);
 	if (i == OPT_OK) save_options();
-	if (i == OPT_CANCEL) { set_hires(state.old_options.hires); state.options = state.old_options; }
+	if (i == OPT_CANCEL) { set_hires(state.old_options.hires); state.options = state.old_options; state.fog.ready = false; }
 	if (i == OPT_HIRES) set_hires(!state.options.hires);
+	if (i == OPT_FOG) { state.options.fog = !state.options.fog; state.fog.ready = false; }
 	if (i == OPT_OK || i == OPT_CANCEL) state.ui.options = state.ui.menu = false; // back to the game
 	play_sound(G.race[ME], SND_CLICK);
 }
@@ -3428,7 +3514,7 @@ static void draw_shots(void) {
 	for (int i = 0; i < SHOTS_MAX; i++) {
 		const shot_t *s = &G.shot[i];
 		const int px = s->x / 256, py = s->y / 256;
-		if (!s->used || !on_map(px / TILE, py / TILE) || !is_seen(ME, cell_at(px / TILE, py / TILE))) continue;
+		if (!s->used || !on_map(px / TILE, py / TILE) || !is_visible(cell_at(px / TILE, py / TILE))) continue;
 		const int frames = sprite_frames(s->sprite);
 		int frame = mini(s->age * frames / maxi(s->total, 1), frames - 1); bool flip = false;
 		if (s->sprite == RES_SPR_CLOUD) frame = (s->age / 6) % frames;
@@ -3453,6 +3539,26 @@ static bool mouse_tile(int *x, int *y) {
 	return state.input.x >= VIEW_X && state.input.y >= VIEW_Y && state.input.x < VIEW_X + VIEW_W && state.input.y < VIEW_Y + VIEW_H;
 }
 
+// darken everything outside of the view, the border between the cells is smooth
+static void draw_fog(void) {
+	if (!state.options.fog) return;
+	const int left = VIEW_X * detail(), top = VIEW_Y * detail(), zoom = state.video.zoom, stride = VIDEO_WIDTH * VIDEO_SCALE;
+	for (int v = 0; v < view_h(); v++) {
+		const int my = maxi(G.cam_y + v - TILE / 2, 0), y = my / TILE, fy = my % TILE;
+		for (int u = 0; u < view_w(); u++) {
+			// the centers of four cells are around the pixel
+			const int mx = maxi(G.cam_x + u - TILE / 2, 0), x = mx / TILE, fx = mx % TILE;
+			const int x1 = mini(x + 1, MAP_SIZE - 1), y1 = mini(y + 1, MAP_SIZE - 1);
+			const int near = !state.fog.visible[cell_at(x, y)] * (TILE - fy) + !state.fog.visible[cell_at(x, y1)] * fy;
+			const int far = !state.fog.visible[cell_at(x1, y)] * (TILE - fy) + !state.fog.visible[cell_at(x1, y1)] * fy;
+			const int level = ((near * (TILE - fx) + far * fx) * FOG_LEVELS + TILE * TILE / 2) / (TILE * TILE);
+			if (!level) continue;
+			for (int i = 0, pos = ((top + v) * stride + left + u) * zoom; i < zoom; i++, pos += stride)
+				for (int k = 0; k < zoom; k++) state.video.shade[pos + k] = (uint8_t)(SHADE_RED + level);
+		}
+	}
+}
+
 // draw the map with all units
 static void draw_map(void) {
 	// in high resolution the map uses smaller pixels than the rest of the screen
@@ -3462,7 +3568,8 @@ static void draw_map(void) {
 	const int first_x = G.cam_x / TILE, first_y = G.cam_y / TILE;
 	for (int y = first_y; y <= first_y + view_h() / TILE; y++) for (int x = first_x; x <= first_x + view_w() / TILE; x++) {
 		if (!on_map(x, y)) continue;
-		const uint8_t *tile = state.tiles.pixels[mini(G.tile[cell_at(x, y)], TILES_MAX - 1)];
+		const int c = cell_at(x, y);
+		const uint8_t *tile = state.tiles.pixels[mini(state.options.fog ? state.fog.tile[c] : G.tile[c], TILES_MAX - 1)];
 		const int px = left + x * TILE - G.cam_x, py = top + y * TILE - G.cam_y;
 		for (int i = 0; i < TILE * TILE; i++) pset(px + i % TILE, py + i / TILE, tile[i]);
 	}
@@ -3470,6 +3577,7 @@ static void draw_map(void) {
 	// corpses, buildings and units from top to bottom
 	for (int layer = 0; layer < 3; layer++) for (int y = maxi(first_y - 5, 0); y < mini(first_y + view_h() / TILE + 5, MAP_SIZE); y++) for (int i = 0; i < UNITS_MAX; i++) {
 		const unit_t *u = &G.unit[i];
+		if (u->used && !is_shown(u)) u = &state.fog.memory[i]; // inside of the fog only the known buildings are left
 		if (!u->used || u->hidden || u->y != y) continue;
 		if (layer == (u->dying ? 0 : is_building(u) ? 1 : 2)) draw_unit(u);
 	}
@@ -3489,6 +3597,8 @@ static void draw_map(void) {
 			}
 		}
 	}
+
+	draw_fog();
 
 	// placement of buildings and the selection box
 	int w, h, tx, ty;
@@ -3512,13 +3622,19 @@ static void draw_map(void) {
 // draw the minimap
 static void draw_minimap(void) {
 	for (int y = 0; y < MAP_SIZE; y++) for (int x = 0; x < MAP_SIZE; x++) {
-		const int c = cell_at(x, y), o = G.occupied[c];
-		uint8_t color = is_seen(ME, c) ? state.tiles.pixels[mini(G.tile[c], TILES_MAX - 1)][8 * TILE + 8] : 0;
-		if (is_seen(ME, c) && o) {
-			const unit_t *u = &G.unit[o - 1];
-			color = state.video.ink[u->owner == ME ? INK_GREEN : u->owner == NEUTRAL ? INK_YELLOW : INK_RED];
+		const int c = cell_at(x, y);
+		const bool fog = state.options.fog && !state.fog.visible[c];
+		uint8_t color = is_seen(ME, c) ? state.tiles.pixels[mini(state.options.fog ? state.fog.tile[c] : G.tile[c], TILES_MAX - 1)][8 * TILE + 8] : 0;
+		const unit_t *u = is_seen(ME, c) && G.occupied[c] ? &G.unit[G.occupied[c] - 1] : nullptr;
+		bool dark = fog;
+		if (fog) {
+			const int i = remembered_at(x, y);
+			u = i < 0 ? nullptr : &state.fog.memory[i];
 		}
+		if (u) { color = state.video.ink[u->owner == ME ? INK_GREEN : u->owner == NEUTRAL ? INK_YELLOW : INK_RED]; dark = false; }
 		pset(MINI_X + x, MINI_Y + y, color);
+		if (dark) for (int v = 0; v < VIDEO_SCALE; v++) for (int k = 0; k < VIDEO_SCALE; k++)
+			state.video.shade[((MINI_Y + y) * VIDEO_SCALE + v) * VIDEO_WIDTH * VIDEO_SCALE + (MINI_X + x) * VIDEO_SCALE + k] = SHADE_RED + FOG_LEVELS;
 	}
 	set_clip(MINI_X, MINI_Y, MAP_SIZE, MAP_SIZE);
 	draw_rect(MINI_X + G.cam_x / TILE, MINI_Y + G.cam_y / TILE, view_w() / TILE, view_h() / TILE, state.video.ink[INK_WHITE]);
@@ -3776,7 +3892,7 @@ static bool border_direction(int *dx, int *dy) {
 
 // draw the current screen
 static void draw_screen(void) {
-	memset(state.video.shade, false, sizeof(state.video.shade));
+	memset(state.video.shade, 0, sizeof(state.video.shade));
 	state.video.zoom = VIDEO_SCALE;
 	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
 	switch (state.ui.screen) {
@@ -3798,8 +3914,8 @@ static void draw_screen(void) {
 		}
 		case SCREEN_RESULT: draw_result(); break;
 		case SCREEN_GAME:
-			draw_map(); update_buttons(); draw_sidebar();
-			if (state.ui.menu) memset(state.video.shade, true, sizeof(state.video.shade));
+			update_fog(); draw_map(); update_buttons(); draw_sidebar();
+			if (state.ui.menu) memset(state.video.shade, SHADE_RED, sizeof(state.video.shade));
 			if (state.ui.saves) draw_saves();
 			else if (state.ui.options) draw_options();
 			else if (state.ui.menu) draw_menu();
@@ -3819,7 +3935,10 @@ static void draw_screen(void) {
 static unit_t *unit_at(const int x, const int y) {
 	if (!on_map(x, y) || !is_seen(ME, cell_at(x, y))) return nullptr;
 	const int o = G.occupied[cell_at(x, y)];
-	return o ? &G.unit[o - 1] : nullptr;
+	if (o && is_shown(&G.unit[o - 1])) return &G.unit[o - 1];
+	if (!state.options.fog) return nullptr;
+	const int i = remembered_at(x, y);
+	return i >= 0 && is_standing(i) ? &G.unit[i] : nullptr;
 }
 
 // let a unit answer to the player
@@ -3873,7 +3992,7 @@ static void select_area(const int x1, const int y1, const int x2, const int y2) 
 		for (int i = 0; i < UNITS_MAX; i++) {
 			unit_t *u = &G.unit[i];
 			const int x = u->x * TILE + u->ox / 256, y = u->y * TILE + u->oy / 256;
-			if (is_alive(u) && !u->hidden && right >= x && bottom >= y && right < x + UNITS[u->type].w * TILE && bottom < y + UNITS[u->type].h * TILE && is_seen(ME, cell_at(u->x, u->y))) hit = u;
+			if (is_alive(u) && !u->hidden && right >= x && bottom >= y && right < x + UNITS[u->type].w * TILE && bottom < y + UNITS[u->type].h * TILE && is_seen(ME, cell_at(u->x, u->y)) && is_shown(u)) hit = u;
 		}
 		if (hit && state.input.shift) {
 			for (int i = 0; i < n; i++) if (list[i] == handle_of(hit)) return;
@@ -4067,6 +4186,7 @@ static void handle_key(const SDL_Keycode key) {
 		if (key == SDLK_U) change_option(OPT_MOUSE, 1, true);
 		if (key == SDLK_K) change_option(OPT_KEYS, 1, true);
 		if (key == SDLK_H) options_select(OPT_HIRES);
+		if (key == SDLK_F) options_select(OPT_FOG);
 		if (key == SDLK_O || key == SDLK_RETURN || key == SDLK_KP_ENTER) options_select(OPT_OK);
 		if (key == SDLK_C || key == SDLK_ESCAPE || key == SDLK_F10) options_select(OPT_CANCEL);
 		return;
@@ -4179,11 +4299,15 @@ static void update_audio(void) {
 
 // convert the 8 bit frame buffer
 static void convert_pixels(void) {
-	uint32_t palette[2][256]; // normal colors and shades of red
+	uint32_t palette[SHADES][256]; // normal colors, shades of red and of the fog
 	for (int i = 0; i < 256; i++) {
 		const uint32_t red = state.video.rgb[i][0], green = state.video.rgb[i][1], blue = state.video.rgb[i][2];
 		palette[0][i] = (red << 24) | (green << 16) | (blue << 8) | 255;
-		palette[1][i] = ((red * 27 + green * 58 + blue * 9) / 100 << 24) | 255;
+		palette[SHADE_RED][i] = ((red * 27 + green * 58 + blue * 9) / 100 << 24) | 255;
+		for (int k = 1; k <= FOG_LEVELS; k++) { // down to half of the brightness
+			const uint32_t light = 2 * FOG_LEVELS - k;
+			palette[SHADE_RED + k][i] = (red * light / (2 * FOG_LEVELS) << 24) | (green * light / (2 * FOG_LEVELS) << 16) | (blue * light / (2 * FOG_LEVELS) << 8) | 255;
+		}
 	}
 	for (int i = 0; i < VIDEO_WIDTH * VIDEO_HEIGHT * VIDEO_SCALE * VIDEO_SCALE; i++) state.video.output[i] = palette[state.video.shade[i]][state.video.pixels[i]];
 }
