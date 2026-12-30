@@ -546,6 +546,51 @@ maps of the campaign have none. `WAR2.EXE` (full version) holds tables with 28 e
 in the second object of its linear executable: units at address `0x820e0`, upgrades at `0x82150`, spells at `0x821c0`.
 The names of the unit bits follow the descriptions of the PUD format *(assumed)*, the table of the units is part of `war2.c`.
 
+## Buttons and tech tree
+
+The buttons of all units are a table in the second object of `WAR2.EXE` (full version). `0x87144` has 6 bytes per unit
+type: `u16` number of buttons, `u32` address of the first one. A button has 18 bytes:
+
+| Offset | Type | Content |
+|--------|------|---------|
+| 0 | u16 | place, 0 to 8 |
+| 2 | u16 | icon |
+| 4 | u32 | function which decides if the button is shown |
+| 8 | u32 | function of the button |
+| 12 | u8 | operand of the condition, for example the step of an upgrade |
+| 13 | u8 | operand of the function: unit type, upgrade or spell |
+| 14 | u16 | text (table 1 of `STRDAT.WAR`), counted from 1 |
+| 16 | u16 | flags |
+
+If a place is already taken by the button before it, the next free place is used: the cannon tower is on place 1, or on
+place 0 without a lumber mill.
+
+The conditions test the bit of the `ALOW` section and count finished buildings. The counters belong to the unit types by a
+table of addresses at `0x819b0`. This gives the tech tree, the names of the humans stand for both sides:
+
+| Wanted | Needs |
+|--------|-------|
+| archer | lumber mill |
+| ballista | lumber mill, blacksmith |
+| knight | stables, blacksmith |
+| transport, battleship | foundry |
+| submarine | inventor |
+| flying machine | inventor, lumber mill |
+| demolition squad | inventor |
+| keep | barracks |
+| castle | stables, lumber mill, blacksmith |
+| guard tower | lumber mill |
+| cannon tower | blacksmith |
+| shipyard | lumber mill |
+| foundry, refinery | shipyard |
+| stables, inventor | keep or castle |
+| church, mage tower, aviary | castle |
+| rangers | keep or castle |
+| longbow, scouting, marksmanship | rangers |
+| healing, exorcism | paladins |
+
+The computer players have functions with the same conditions.
+
 ## Multiplayer menus
 
 Layouts of `REZDAT.WAR` (records as in "Screen layouts"): 42 choice of the connection, 73 modem, 75 list of games,

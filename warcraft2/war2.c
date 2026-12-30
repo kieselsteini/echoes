@@ -2094,6 +2094,28 @@ static void upgrade_building(const int i, const int type) {
 
 static bool has_building(int owner, int type);
 
+// The tech tree: the buildings which are needed for a unit or a building, taken from the conditions of the buttons in
+// WAR2.EXE. A castle counts as a keep.
+static bool has_needed(const int owner, const int type) {
+	static const struct { uint8_t type, needs[3]; } tree[] = {
+		{ 4, { 76, 82 } }, { 6, { 66, 82 } }, { 8, { 76 } }, // catapult, knight, archer
+		{ UNIT_TRANSPORT, { UNIT_FOUNDRY } }, { 32, { UNIT_FOUNDRY } }, { 38, { 68 } }, // transport, battleship, submarine
+		{ 40, { 68, 76 } }, // flying machine
+		{ 88, { 60 } }, { 90, { 66, 76, 82 } }, { 96, { 76 } }, { 98, { 82 } }, // keep, castle, guard and cannon tower
+		{ UNIT_SHIPYARD, { 76 } }, { UNIT_FOUNDRY, { UNIT_SHIPYARD } }, { UNIT_REFINERY, { UNIT_SHIPYARD } },
+		{ 66, { 88 } }, { 68, { 88 } }, // stables, inventor
+		{ 62, { 90 } }, { 70, { 90 } }, { 80, { 90 } }, // church, aviary, mage tower
+	};
+	for (int i = 0; i < (int)SDL_arraysize(tree); i++) {
+		if (tree[i].type != (plain_type(type) & ~1)) continue;
+		for (int k = 0; k < 3; k++) {
+			const int house = tree[i].needs[k];
+			if (house && !has_building(owner, house) && !(house == 88 && has_building(owner, 90))) return false;
+		}
+	}
+	return true;
+}
+
 // Where the upgrades are researched. Each entry has the building, the button, the upgrades of humans and orcs, the
 // number of steps which follow each other and the labels.
 typedef struct research_t {
@@ -3024,7 +3046,7 @@ static bool advance(const int owner, const int entry, const int step) {
 	if (entry == 152 || entry == 153) { // keep and castle
 		const int to = entry == 152 ? 88 : 90;
 		if (has_building(owner, 90) || has_building(owner, to) || count_units(owner, to + side)) return true;
-		if (to == 88 ? !has_building(owner, 60) : !has_building(owner, 66) || !has_building(owner, 82) || !has_building(owner, 76)) return true;
+		if (!has_needed(owner, to)) return true;
 		for (int i = 0; i < g->units; i++) {
 			const unit_t *b = &g->unit[i];
 			if (!b->used || b->owner != owner || b->built || b->train || b->type != (to == 88 ? 74 : 88) + side || !can_save(owner, info(to + side))) continue;
@@ -3080,7 +3102,7 @@ static void build_next(const int owner) {
 		}
 		const int type = (entry & ~1) + c->side; // the list is the same for both sides
 		const info_t *what = info(type);
-		if (++wanted[entry] <= count_houses(owner, entry & ~1, c->side) || !what || !is_building(type) || is_inert(type) || !can_save(owner, what)) continue;
+		if (++wanted[entry] <= count_houses(owner, entry & ~1, c->side) || !what || !is_building(type) || is_inert(type) || !can_save(owner, what) || !has_needed(owner, type)) continue;
 		if (worker < 0 || !can_pay(owner, what)) return; // save the resources
 		if (build_somewhere(worker, type)) return;
 	}
@@ -3101,11 +3123,11 @@ static void gather(const int i) {
 	if (find_tree(u, &x, &y)) { u->mine = -1; set_order(u, ORDER_HARVEST, x, y, -1); }
 }
 
-// the wanted number of each unit, where it is trained and what else is needed
-static const struct { uint8_t var, type, house, needs; } TRAINING[] = {
-	{ AI_FOOTMEN, 0, 60, 0 }, { AI_ARCHERS, 8, 60, 76 }, { AI_CATAPULTS, 4, 60, 82 }, { AI_KNIGHTS, 6, 60, 66 }, { AI_MAGES, 10, 80, 0 },
-	{ AI_TANKERS, UNIT_TANKER, UNIT_SHIPYARD, 0 }, { AI_DESTROYERS, UNIT_DESTROYER, UNIT_SHIPYARD, 0 }, { AI_TRANSPORTS, UNIT_TRANSPORT, UNIT_SHIPYARD, UNIT_FOUNDRY },
-	{ AI_BATTLESHIPS, 32, UNIT_SHIPYARD, UNIT_FOUNDRY }, { AI_SUBMARINES, 38, UNIT_SHIPYARD, 68 }, { AI_MACHINES, 40, 68, 0 }, { AI_GRYPHONS, UNIT_GRYPHON, 70, 0 },
+// the wanted number of each unit and where it is trained
+static const struct { uint8_t var, type, house; } TRAINING[] = {
+	{ AI_FOOTMEN, 0, 60 }, { AI_ARCHERS, 8, 60 }, { AI_CATAPULTS, 4, 60 }, { AI_KNIGHTS, 6, 60 }, { AI_MAGES, 10, 80 },
+	{ AI_TANKERS, UNIT_TANKER, UNIT_SHIPYARD }, { AI_DESTROYERS, UNIT_DESTROYER, UNIT_SHIPYARD }, { AI_TRANSPORTS, UNIT_TRANSPORT, UNIT_SHIPYARD },
+	{ AI_BATTLESHIPS, 32, UNIT_SHIPYARD }, { AI_SUBMARINES, 38, UNIT_SHIPYARD }, { AI_MACHINES, 40, 68 }, { AI_GRYPHONS, UNIT_GRYPHON, 70 },
 };
 
 static void train_wanted(const int owner, const int house) {
@@ -3113,7 +3135,7 @@ static void train_wanted(const int owner, const int house) {
 	for (int k = 0; k < (int)SDL_arraysize(TRAINING); k++) {
 		const int type = TRAINING[k].type + c->side, better = promoted(owner, type);
 		if (TRAINING[k].house != (state.game.unit[house].type & ~1) || !c->var[TRAINING[k].var]) continue;
-		if (TRAINING[k].needs && !has_building(owner, TRAINING[k].needs)) continue;
+		if (!has_needed(owner, type)) continue;
 		if (count_units(owner, type) + (better != type ? count_units(owner, better) : 0) >= c->var[TRAINING[k].var]) continue;
 		if (!can_pay(owner, info(better))) continue;
 		train_unit(house, type);
@@ -3192,7 +3214,7 @@ static void follow_variables(const int owner) {
 		if (!u->used || u->owner != owner || u->dying || u->hidden) continue;
 		const int force = force_of(u->type);
 		if (is_hall(u->type) && count_units(owner, UNIT_PEASANT + side) < c->var[AI_WORKERS]) train_unit(i, UNIT_PEASANT + side);
-		else if ((u->type & ~1) == 64 && has_building(owner, 76) && g->gold[owner] > 2 * info(96 + side)->gold) upgrade_building(i, 96 + side); // to a guard tower
+		else if ((u->type & ~1) == 64 && has_needed(owner, 96) && g->gold[owner] > 2 * info(96 + side)->gold) upgrade_building(i, 96 + side); // to a guard tower
 		else if (is_building(u->type)) train_wanted(owner, i);
 		else if (u->order != ORDER_STOP) continue;
 		else if (is_worker(u->type) && hall >= 0) gather(i);
@@ -4213,18 +4235,16 @@ static bool is_unlocked(int type) {
 	return true;
 }
 
-// check for a finished building of the player, the types of both races follow each other
-static bool owns(const int type) { return has_building(state.game.player, type); }
-static bool owns_castle(void) { return owns(90); }
-static bool owns_keep(void) { return owns(88) || owns_castle(); }
+// can the player build this?
+static bool is_available(const int type) { return is_unlocked(type) && has_needed(state.game.player, type); }
 
 static void add_train(const int slot, const int plain, const int entry, const char *text) {
 	const int unit = promoted(state.game.player, plain);
-	if (is_unlocked(unit)) add_command(slot, COMMAND_TRAIN, unit, info(unit)->icon, 't', entry, text);
+	if (is_available(unit)) add_command(slot, COMMAND_TRAIN, unit, info(unit)->icon, 't', entry, text);
 }
 
 static void add_upgrade(const int slot, const int to, const int entry, const char *text) {
-	if (is_unlocked(to)) add_command(slot, COMMAND_UPGRADE, to, info(to)->icon, 'u', entry, text);
+	if (is_available(to)) add_command(slot, COMMAND_UPGRADE, to, info(to)->icon, 'u', entry, text);
 }
 
 // the buttons of a finished building
@@ -4237,46 +4257,47 @@ static void building_commands(const unit_t *u) {
 		if (id >= 0) add_command(r->slot, COMMAND_RESEARCH, id, RESEARCH[id].icon, 'r', r->label[race], "Upgrade");
 	}
 	if (is_hall(u->type)) add_train(0, UNIT_PEASANT + race, race ? 217 : 218, race ? "Train \x04P\x01""eon" : "Train \x04P\x01""easant");
-	if (type == 74 && owns(60)) add_upgrade(1, 88 + race, 265 + race, "Upgrade to Keep");
-	if (type == 88 && owns(66) && owns(82) && owns(76)) add_upgrade(1, 90 + race, 263 + race, "Upgrade to Castle");
+	if (type == 74) add_upgrade(1, 88 + race, 265 + race, "Upgrade to Keep");
+	if (type == 88) add_upgrade(1, 90 + race, 263 + race, "Upgrade to Castle");
 	if (type == 60) {
 		add_train(0, race, race ? 230 : 231, race ? "Train \x04G\x01runt" : "Train \x04""F\x01ootman");
-		if (owns(76)) add_train(1, 8 + race, promoted(state.game.player, 8 + race) >= 18 ? 221 + race : 220 - race, "Train Archer");
-		if (owns(76) && owns(82)) add_train(2, 4 + race, 232 + race, "Build Ballista");
-		if (owns(66)) add_train(3, 6 + race, promoted(state.game.player, 6 + race) >= 12 ? 225 + race : 223 + race, "Train Knight");
+		add_train(1, 8 + race, promoted(state.game.player, 8 + race) >= 18 ? 221 + race : 220 - race, "Train Archer");
+		add_train(2, 4 + race, 232 + race, "Build Ballista");
+		add_train(3, 6 + race, promoted(state.game.player, 6 + race) >= 12 ? 225 + race : 223 + race, "Train Knight");
 	}
 	if (is_shipyard(u->type)) {
 		add_train(0, UNIT_TANKER + race, 234, "Build \x04O\x01il Tanker");
 		add_train(1, UNIT_DESTROYER + race, 235, "Build \x04""D\x01""estroyer");
-		if (owns(78)) add_train(2, UNIT_TRANSPORT + race, 236, "Build Transport");
-		if (owns(78)) add_train(3, 32 + race, 237 + race, "Build Battleship");
-		if (owns(68)) add_train(4, 38 + race, 239 + race, "Build Submarine");
+		add_train(2, UNIT_TRANSPORT + race, 236, "Build Transport");
+		add_train(3, 32 + race, 237 + race, "Build Battleship");
+		add_train(4, 38 + race, 239 + race, "Build Submarine");
 	}
-	if (type == 64 && owns(76)) add_upgrade(0, 96 + race, 267, "Upgrade to Guard Tower");
-	if (type == 64 && owns(82)) add_upgrade(1, 98 + race, 268, "Upgrade to Cannon Tower");
+	if (type == 64) { // the second button moves up if there is no first one
+		add_upgrade(0, 96 + race, 267, "Upgrade to Guard Tower");
+		add_upgrade(state.ui.command[0].command ? 1 : 0, 98 + race, 268, "Upgrade to Cannon Tower");
+	}
 	if (type == 68) add_train(0, 40 + race, 242 - race, "Build Flying Machine");
 	if (type == 70) add_train(0, 42 + race, 243 + race, "Train Gryphon Rider");
 	if (type == 80) add_train(0, 10 + race, 229 - 2 * race, "Train Mage");
 }
 
-// the advanced buildings, their types with the requirement
-// returns their number, without add it only counts them
+// the advanced buildings in the order of their buttons, returns their number, without add it only counts them
 static int advanced_commands(const bool add) {
 	const int race = state.game.race;
-	const struct { bool allowed; int type, entry; const char *text; } list[] = {
-		{ owns(76), UNIT_SHIPYARD, 261, "Build S\x04h\x01ipyard" },
-		{ owns(UNIT_SHIPYARD), UNIT_REFINERY, 258, "Build Oil \x04R\x01""efinery" },
-		{ owns(UNIT_SHIPYARD), 78, 259, "Build Foundry" },
-		{ owns_keep(), 66, 249 + race, "Build Stables" },
-		{ owns_keep(), 68, 269 + race, "Build Inventor" },
-		{ owns_castle(), 62, 252 + race, "Build Church" },
-		{ owns_castle(), 70, 271 + race, "Build Aviary" },
-		{ owns_castle(), 80, 273 + race, "Build Mage Tower" },
+	const struct { int type, entry; const char *text; } list[] = {
+		{ UNIT_SHIPYARD, 261, "Build S\x04h\x01ipyard" },
+		{ UNIT_FOUNDRY, 259, "Build Foundry" },
+		{ UNIT_REFINERY, 258, "Build Oil \x04R\x01""efinery" },
+		{ 68, 269 + race, "Build Inventor" },
+		{ 66, 249 + race, "Build Stables" },
+		{ 62, 252 + race, "Build Church" },
+		{ 80, 273 + race, "Build Mage Tower" },
+		{ 70, 271 + race, "Build Aviary" },
 	};
 	int count = 0;
 	for (int i = 0; i < (int)SDL_arraysize(list); i++) {
 		const int type = list[i].type + race;
-		if (!list[i].allowed || !is_unlocked(type)) continue;
+		if (!is_available(type)) continue;
 		count++;
 		if (add) add_command(i, COMMAND_PLACE, type, info(type)->icon, 'x', list[i].entry, list[i].text);
 	}
@@ -4325,11 +4346,11 @@ static void update_commands(void) {
 		if (is_transport(u->type)) { add_command(2, COMMAND_UNLOAD, 0, 162 + race, 'u', 353, "\x04U\x01nload"); return; }
 		if (!is_tanker(u->type)) { add_command(2, COMMAND_ATTACK, 0, attack_icon(u), 'a', 342, "\x04""A\x01ttack"); return; }
 		if (!u->carry) add_command(3, COMMAND_PLACE, UNIT_PLATFORM + race, 54 + race, 'b', 257, "\x04""B\x01uild Oil Platform");
-		add_command(4, u->carry ? COMMAND_RETURN : COMMAND_HARVEST, 0, (u->carry ? 158 : 160) + race, u->carry ? 'g' : 'h', u->carry ? 349 : 345, u->carry ? "Return with \x04G\x01oods" : "\x04H\x01""aul Oil");
+		add_command(u->carry ? 5 : 4, u->carry ? COMMAND_RETURN : COMMAND_HARVEST, 0, (u->carry ? 158 : 160) + race, u->carry ? 'g' : 'h', u->carry ? 349 : 345, u->carry ? "Return with \x04G\x01oods" : "\x04H\x01""aul Oil");
 		return;
 	}
-	bool workers = true, carrying = false;
-	for (int k = 0; k < g->selected; k++) { workers &= is_worker(g->unit[g->select[k]].type); carrying |= g->unit[g->select[k]].carry != 0; }
+	bool workers = true, carrying = false, empty = false;
+	for (int k = 0; k < g->selected; k++) { workers &= is_worker(g->unit[g->select[k]].type); carrying |= g->unit[g->select[k]].carry != 0; empty |= !g->unit[g->select[k]].carry; }
 	const bool sea = ids->full && (state.net.active || state.net.custom || state.mission >= OIL_MISSION); // harbors and oil
 	if (workers && g->page == 2) {
 		advanced_commands(true);
@@ -4342,7 +4363,7 @@ static void update_commands(void) {
 		if (is_unlocked(74)) add_command(2, COMMAND_PLACE, race ? 75 : 74, race ? 41 : 40, 'h', race ? 256 : 255, race ? "Build Great \x04H\x01""all" : "Build Town \x04H\x01""all");
 		if (is_unlocked(76)) add_command(3, COMMAND_PLACE, race ? 77 : 76, race ? 45 : 44, 'l', 248, "Build \x04L\x01umber Mill");
 		if (is_unlocked(82)) add_command(4, COMMAND_PLACE, 82 + race, info(82 + race)->icon, 's', 262, "Build Blacksmith");
-		if (is_unlocked(64)) add_command(5, COMMAND_PLACE, 64 + race, info(64 + race)->icon, 't', 251, "Build Tower");
+		if (is_unlocked(64)) add_command(6, COMMAND_PLACE, 64 + race, info(64 + race)->icon, 't', 251, "Build Tower");
 		add_command(8, COMMAND_CANCEL, 0, 91, 27, 355, "Cancel");
 		return;
 	}
@@ -4356,7 +4377,9 @@ static void update_commands(void) {
 		return;
 	}
 	add_command(3, COMMAND_UNUSED, 0, 85, 'r', 343, "\x04R\x01""epair"); // not supported yet
-	add_command(4, carrying ? COMMAND_RETURN : COMMAND_HARVEST, 0, carrying ? 89 + race : 86, carrying ? 'g' : 'h', carrying ? 349 : 344, carrying ? "Return with \x04G\x01oods" : "\x04H\x01""arvest");
+	if (empty) add_command(4, COMMAND_HARVEST, 0, 86, 'h', 344, "\x04H\x01""arvest");
+	if (carrying) add_command(5, COMMAND_RETURN, 0, 89 + race, 'g', 349, "Return with \x04G\x01oods");
+	if (g->selected != 1) return; // only one worker can build
 	add_command(6, COMMAND_PAGE, 1, 87, 'b', 346, "\x04""B\x01uild Basic Structure");
 	// the advanced buildings, the button only shows up if there is one to build
 	if (sea && advanced_commands(false)) add_command(7, COMMAND_PAGE, 2, 88, 'v', 347, "Build Ad\x04v\x01""anced Structure");
@@ -4837,12 +4860,12 @@ static void execute(const action_t *a) {
 			case DO_STOP: if (!house) set_order(u, ORDER_STOP, 0, 0, -1); break;
 			case DO_RETURN: if (!house && u->carry) set_order(u, ORDER_RETURN, 0, 0, -1); break;
 			case DO_BUILD:
-				if (!(is_platform(a->arg) ? is_tanker(u->type) : is_worker(u->type)) || !is_building(a->arg) || !info(a->arg) || !on_map(a->x, a->y)) break;
+				if (!(is_platform(a->arg) ? is_tanker(u->type) : is_worker(u->type)) || !is_building(a->arg) || !info(a->arg) || !on_map(a->x, a->y) || !has_needed(a->player, a->arg)) break;
 				u->build = a->arg;
 				set_order(u, ORDER_BUILD, a->x, a->y, -1);
 				break;
-			case DO_TRAIN: if (house && a->arg < UNIT_TYPES && !is_building(a->arg) && info(a->arg)) train_unit(i, a->arg); break;
-			case DO_UPGRADE: if (house && is_building(a->arg) && info(a->arg)) upgrade_building(i, a->arg); break;
+			case DO_TRAIN: if (house && a->arg < UNIT_TYPES && !is_building(a->arg) && info(a->arg) && has_needed(a->player, a->arg)) train_unit(i, a->arg); break;
+			case DO_UPGRADE: if (house && is_building(a->arg) && info(a->arg) && has_needed(a->player, a->arg)) upgrade_building(i, a->arg); break;
 			case DO_RESEARCH: if (house && a->arg < UPGRADES) start_research(i, a->arg); break;
 			case DO_CANCEL: if (house) cancel_building(i); break;
 			case DO_UNLOAD: if (is_transport(u->type)) unload(i); break;
