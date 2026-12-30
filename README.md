@@ -1,2 +1,25 @@
 # echoes
-Modern single file C23/SDL3 reimplementations of classic DOS games. Original data files required.
+
+A growing collection of engines which reimplement classic DOS games, written in modern C23 on top of SDL3.
+
+- **Original data files required.** This project contains engines, not games. To play, you need the data files of an original copy of the respective game.
+- **One directory per game.** Each engine lives in its own directory, together with its build instructions and documentation.
+- **One C file per game.** Each engine consists of a single C23 source file.
+
+These engines are developed with full AI assistance. They may deviate from the original games in places.
+
+## Games
+
+| Screenshot | Game | Engine |
+| :---: | --- | --- |
+| <a href="warcraft1/"><img src="warcraft1/screenshots/title.png" width="240" alt="Title screen of Warcraft: Orcs & Humans"></a> | **Warcraft: Orcs & Humans** (1994) | [warcraft1](warcraft1/) ([war1.c](warcraft1/war1.c)) |
+
+See the README in each game's directory for the required data files, building and controls.
+
+## License
+
+The source code is released into the public domain under the [Unlicense](LICENSE). The license does not cover material from the original games, such as their data, artwork shown in screenshots, or tables taken from the original programs.
+
+## Legal
+
+This is an unofficial fan project, not affiliated with or endorsed by the publishers of the original games. All trademarks and game data are the property of their respective owners.
