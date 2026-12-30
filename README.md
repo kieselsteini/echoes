@@ -20,6 +20,10 @@ Completeness is a rough estimate of how much of the original game is implemented
 
 See the README in each game's directory for the required data files, building and controls.
 
+## Multiplayer
+
+All games use port **7777** by default (TCP; Warcraft II also searches the local network on UDP port 7777). Only one game at a time can wait for players on this port of a computer.
+
 ## License
 
 The source code is released into the public domain under the [Unlicense](LICENSE). The license does not cover material from the original games, such as their data, artwork shown in screenshots, or tables taken from the original programs.

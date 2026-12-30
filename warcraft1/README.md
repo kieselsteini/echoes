@@ -107,7 +107,7 @@ As in the original there are seven save slots. To save, choose a slot with the m
 
 ## Multiplayer
 
-Both players need the same version of war1 and the same game data. Choose *Start a new game* and one of the connection types (they all use the same network code), then one player waits and the other connects to the shown address. The default port is TCP 11994.
+Both players need the same version of war1 and the same game data. Choose *Start a new game* and one of the connection types (they all use the same network code), then one player waits and the other connects to the shown address. The default port is TCP 7777.
 
 It can also be started from the command line:
 

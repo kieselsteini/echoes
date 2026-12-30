@@ -78,7 +78,7 @@ enum {
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 6112, NET_VERSION = 3,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 3,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten

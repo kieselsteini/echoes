@@ -80,7 +80,7 @@ enum {
 	COMMANDS_MAX = 32,
 	MAPS_SHARED = 14, // the first custom maps have places for two players
 
-	NET_PORT = 11994,
+	NET_PORT = 7777,
 	NET_VERSION = 1, // has to be changed with everything that influences the game
 	NET_PACKET = 1024, // maximum size of a message
 	TURN_TICKS = 3, // the computers are exchanging their commands once per turn

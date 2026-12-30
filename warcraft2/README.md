@@ -150,7 +150,7 @@ Maps of your own (`*.PUD`) can be played from the command line, the match starts
 ./war2 DOS --join 192.168.1.20 --race orc
 ```
 
-The host uses TCP port 6112, the search of the local network UDP port 6112. A firewall has to let `war2` receive
+The host uses TCP port 7777, the search of the local network UDP port 7777. A firewall has to let `war2` receive
 connections (macOS asks for it). Games opened with `--port` are not found by the search. Every player needs the same
 version of the engine and of the game data. All computers calculate the same game and only send the orders of the
 players, so cheats are not available. There are no computer opponents, alliances or chat messages yet. It has only been
