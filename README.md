@@ -14,6 +14,7 @@ These engines are developed with full AI assistance. They may deviate from the o
 | :---: | --- | --- | :---: |
 | <a href="warcraft1/"><img src="warcraft1/screenshots/title.png" width="240" alt="Title screen of Warcraft: Orcs & Humans"></a> | **Warcraft: Orcs & Humans** (Blizzard 1994) | [warcraft1](warcraft1/) ([war1.c](warcraft1/war1.c)) | ~95% |
 | <a href="victory/"><img src="victory/screenshots/title.png" width="240" alt="Title screen of Victory"></a> | **Victory** (TopWare 1996) | [victory](victory/) ([victory.c](victory/victory.c)) | ~90% |
+| <a href="warcraft2/"><img src="warcraft2/screenshots/title.png" width="240" alt="Title screen of Warcraft II: Tides of Darkness"></a> | **Warcraft II: Tides of Darkness** (Blizzard 1995) | [warcraft2](warcraft2/) ([war2.c](warcraft2/war2.c)) | ~60% |
 
 Completeness is a rough estimate of how much of the original game is implemented, not a measured value.
 

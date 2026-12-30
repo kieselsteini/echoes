@@ -1,6 +1,11 @@
 # ignore binaries
 victory/victory
 warcraft1/war1
+warcraft2/war2
+
+# original game data used during development
+warcraft2/DOS/
+warcraft2/data
 
 # ignore dosbox video captures
 *.avi

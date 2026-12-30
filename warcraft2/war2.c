@@ -1,0 +1,6528 @@
+/*
+========================================================================================================================
+
+	war2.c - an engine for the original Warcraft II - Tides of Darkness data files, written by Sebastian Steinhauer <s.steinhauer@yahoo.de>
+
+	All data is read at runtime from the original archives MAINDAT.WAR, REZDAT.WAR and STRDAT.WAR. The sound
+	effects (SFXDAT.SUD, or SNDDAT.WAR of the shareware), the intro (MUDDAT.CUD) and the narrator (SNDDAT.WAR of
+	the CD) are optional.
+
+	Implemented so far: logo and intro video, title screen, menus, act screens, mission briefing and the first three
+	missions of both campaigns with moving, fighting, harvesting, building, training, ships, oil, walls and the fog of
+	war, music and sound effects. The computer players follow the scripts of the original. There is no
+	saving and no multi player yet.
+
+	usage: war2 [path to the game files]
+
+	Without a path the files are searched in the current directory, ./data, next to the program and in the
+	preferences directory, each time also in the subdirectories DATA (full version) and DEMODATA (shareware).
+
+	This is free and unencumbered software released into the public domain under the Unlicense.
+	See the file UNLICENSE or <https://unlicense.org>.
+
+========================================================================================================================
+*/
+//==[[ Headers / Defines / Types / State ]]=============================================================================
+
+// standard C headers
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <setjmp.h>
+
+// SDL3 headers
+#include <SDL3/SDL.h>
+#include <SDL3_net/SDL_net.h>
+#define SDL_MAIN_USE_CALLBACKS
+#include <SDL3/SDL_main.h>
+
+// all computers of a match have to calculate the very same game
+#pragma STDC FP_CONTRACT OFF
+
+// various defines for engine
+enum {
+	TICK_RATE = 30, // game ticks per second
+	TICK_TIME = 1000 / TICK_RATE, // time for a single game tick
+	TICK_LIMIT = 250, // maximum time in milliseconds to catch up
+
+	VIDEO_WIDTH = 640, // video width in pixels
+	VIDEO_HEIGHT = 480, // video height in pixels
+
+	RES_MAX = 1024, // maximum entries of an archive
+
+	AUDIO_RATE = 22050, // rate of the music
+	AUDIO_BUFFER = 1024 * 2, // samples to keep queued
+	AUDIO_CHUNK = 256, // samples mixed at once
+	MUSIC_VOICES = 18, // number of FM voices
+	MUSIC_RATE = 120, // XMIDI ticks per second
+	MUSIC_VERSIONS = 3, // every song exists for different sound cards
+	MUSIC_SONGS = 17, // songs of one version
+	SONG_HUMAN = 0, SONG_ORC = 4, // first of two songs during the battle
+	SONG_VICTORY = 9, SONG_DEFEAT = 11, // the victory of the humans, the one of the orcs follows
+	SONG_DISCO = 14,
+	SONG_MENU = 16, // the menus share it with the briefing of the orcs
+	SONG_BRIEFING = 15, // humans, the one of the orcs follows
+
+	TILE = 32, // size of a map tile in pixels
+	HARBOR = 7, // the ships of a computer player wait outside of this distance to its shipyards
+	BUILDER_STEPS = 400, // the builder of a computer player gives up after this way
+	MAP_MAX = 128, // maximum width and height of a map
+	UNITS_MAX = 1600,
+	UNIT_WALL = 103, // walls are tiles, but the unit data has their strength (103 humans, 104 orcs)
+	MISSILES_MAX = 128, MISSILE_SPEED = 12, // arrows and axes, pixels of a flight for every tick
+	UNIT_TYPES = 110,
+	UPGRADES = 52, // the last ones are spells
+	UPGRADE_SIZE = 780, // bytes of the upgrade data
+	PLAYERS = 16,
+
+	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
+	NET_PLAYERS = 8, NET_PORT = 6112, NET_VERSION = 3,
+	NET_NAME = 16, // bytes of a player name with its end
+	NET_FOUND = 16, // games of the local network which are listed
+	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
+	SCENARIOS = 28, SCENARIO_MAP = 220, SCENARIO_TEXT = 22, // built in maps of the full version and their names
+	STR_SCENARIOS = 63, STR_CONNECT = 5, STR_GAMES = 38, STR_SETUP = 44, STR_VALUES = 45, STR_NAME = 51, STR_SCENARIO_DIALOG = 62,
+	REZ_SETUP = 15, SPOTS_MAX = 96,
+	NET_TICKS = 3, // game ticks of one turn
+	NET_DELAY = 2, // turns between an order and its execution
+	NET_RING = 16, // turns which are kept
+	NET_ACTIONS = 16, // orders of a player in one turn
+	NET_BUFFER = 512 * 1024, // the biggest message carries the map
+
+	VIEW_X = 176, VIEW_Y = 16, // position of the map viewport
+	VIEW_W = 448, VIEW_H = 448,
+	MINI_X = 24, MINI_Y = 26, MINI_SIZE = 128, // position of the minimap
+	MINI_SAMPLE_X = 7, MINI_SAMPLE_Y = 6, // the pixel of a tile which the minimap shows
+
+	SCROLL_STEP = 16, // pixels per game tick
+	BUTTONS_MAX = 8,
+	COMMANDS_MAX = 9, // buttons of the selected units
+	SELECT_MAX = 9,
+	MARK_TICKS = 13, // how long the cross of an order is visible
+	FLASH_TICKS = 8, // the frame of a target is shown twice for this time
+	FADE_TICKS = 12, // time until a new screen is completely visible
+	CHOP_TICKS = 50 * 25, // a tree needs 50 strokes of the axe, each one takes 25 ticks
+	CHEAT_SPEED = 10, // factor of the faster building
+	CHEAT_CHOP_TICKS = 2 * 25, // two strokes of the axe fell a tree
+	INSIDE_TICKS = 150, // time inside of a mine and inside of the building which takes the goods
+
+	UNIT_PEASANT = 2, UNIT_PEON = 3, UNIT_MINE = 92,
+	UNIT_TANKER = 26, UNIT_DESTROYER = 30, UNIT_ZULJIN = 53, UNIT_SHIPYARD = 72, UNIT_FOUNDRY = 78, UNIT_REFINERY = 84, UNIT_PLATFORM = 86,
+	UNIT_CRITTER = 57, // sheep, seals and pigs
+	UNIT_TRANSPORT = 28, UNIT_GRYPHON = 42, UNIT_DRAGON = 43, UNIT_DAEMON = 56, UNIT_PORTAL = 101,
+	CARGO_MAX = 6, TOWER_RELOAD = 60, SHADOW_DEPTH = 32, // pixels of the shadow below a flyer
+	SHORE_REACH = 3, // tiles of the coast lie between a ship and the land
+	UNIT_PATCH = 93, UNIT_CIRCLE = 100, // oil and the circle of power
+	RES_TANKER_LOADED = 126, RES_PATCH = 118, RES_SHEEP = 64, RES_PIG = 65, CRITTER_REST = 150, ROCK_TIME = 1714, // milliseconds
+	RES_SITE_SHIPYARD = 263, RES_SITE_WORKS = 264, RES_SITE_PLATFORM = 265, // building sites in the water
+	CYCLE_TIME = 200, // milliseconds between two steps of the water
+	 RES_PATCH_WASTELAND = 180, RES_CIRCLE = 166,
+	OIL_MISSION = 2, // the first mission with harbors and oil
+	SFX_EXPLOSION = 31, SFX_SINK = 51, SFX_TANKER = 78, SFX_SHIP_ANNOYED = 219, SFX_SHIP_READY = 225, SFX_SHIP_SELECTED = 227, SFX_SHIP_ORDER = 233,
+	NEUTRAL = 15,
+	TILE_GRASS = 0x50,
+	TITLE_TICKS = TICK_RATE * 6, // time of the title screen
+
+	PLAYER_COLOR = 208, // first of the four palette entries of a player color
+};
+
+static const uint32_t SMK_NODE = 0x80000000; // marks an inner node of a Huffman tree
+
+// entries of the archives
+enum {
+	RES_UNIT_DATA = 0, // default statistics of the units
+	RES_UPGRADE_DATA = 1, // time, cost and icon of the upgrades
+	RES_FOREST = 23, // how the forest looks after a tree has been chopped, 24 for bigger tilesets
+	FOREST_STUMP = 25, FOREST_CLEARED = 0x1000, // entry and flag of these tables
+	RES_CARRY_LUMBER = 122, RES_CARRY_GOLD = 124, // workers with goods, the peon follows the peasant
+	RES_RESOURCES = 187,
+	REZ_WIDGETS = 0, // REZDAT
+	REZ_MENU = 13, REZ_MENU_PAL = 14,
+	REZ_DIALOG = 3,
+	REZ_LAYOUT_SHAREWARE = 85,
+	STR_GAME_MENU = 7, STR_END_MENU = 9, STR_ASK_EXIT = 14, STR_ASK_RESTART = 15, STR_ASK_SURRENDER = 18, STR_ASK_QUIT = 19,
+	STR_UNITS = 1, STR_MAIN = 4, STR_CAMPAIGN = 6, STR_SHAREWARE = 101, // STRDAT
+	STR_SHAREWARE_BRIEFING = 94, // the shareware has its own missions
+	STR_STATUS = 0, STR_DISPATCH = 54, STR_MESSAGES = 40, // only used with the full version
+	MUD_INTRO = 5, // MUDDAT
+	MISSIONS = 14, // of each campaign
+	// the screens of the acts and the menus of the full version
+	REZ_ACT = 19, REZ_ACT_PAL = 17, STR_ACTS = 61, ACT_FADE_IN = TICK_RATE / 2, ACT_FADE_OUT = 9 * TICK_RATE / 2, ACT_END = 5 * TICK_RATE,
+	REZ_LAYOUT_HELP = 45, REZ_LAYOUT_OPTIONS = 47, REZ_LAYOUT_SOUND = 48, REZ_LAYOUT_PREFS = 49, REZ_LAYOUT_SPEED = 50, REZ_LAYOUT_TIPS = 77,
+	STR_HELP = 8, STR_OPTIONS = 10, STR_SOUND = 11, STR_PREFS = 12, STR_SPEED = 13, STR_TIPS_DIALOG = 41, STR_TIPS = 42, STR_OBJECTIVES = 52,
+	WIDGET_RADIO = 19, WIDGET_RADIO_ON = 21, WIDGET_CHECK = 24, WIDGET_CHECKED = 26, WIDGET_LEFT = 35, WIDGET_RIGHT = 38,
+	WIDGET_KNOB = 40, WIDGET_TRACK = 44,
+	CONTROLS_MAX = 8, // check boxes and sliders of a dialog
+	SLIDER_MAX = 10, // steps of a slider
+	VOICES = 8, // sounds which can be heard at the same time
+};
+
+// the full version has more entries, so many of them have other numbers than in the shareware
+typedef struct ids_t {
+	bool full;
+	int font, ai, scripts, icons, site, cursor, order_mark, arrow, axe, ball, book_orc, book_orc_pal, panel, title, title_pal, music, logo, map; // MAINDAT
+	int book, book_pal, layout_main, layout_campaign, layout_game_menu, layout_end_menu, layout_ask; // REZDAT
+	int missions, briefing, mission_title, objectives; // STRDAT
+} ids_t;
+
+static const ids_t IDS_SHAREWARE = {
+	.full = false,
+	.font = 232, .ai = 228, .scripts = 229, .icons = 308, .site = 213, .cursor = 252, .order_mark = 303, .arrow = 290, .axe = 291, .ball = 299,
+	.book_orc = 321, .book_orc_pal = 319, .panel = 238, .title = 250, .title_pal = 251, .music = 322, .logo = 373, .map = 192,
+	.book = 20, .book_pal = 19, .layout_main = 33, .layout_campaign = 34, .layout_game_menu = 38, .layout_end_menu = 40,
+	.layout_ask = 45, .missions = 55, .briefing = 66, .mission_title = 63, .objectives = 28,
+};
+
+static const ids_t IDS_FULL = {
+	.full = true,
+	.font = 281, .ai = 277, .scripts = 278, .icons = 357, .site = 262, .cursor = 301, .order_mark = 352, .arrow = 339, .axe = 340, .ball = 348,
+	.book_orc = 370, .book_orc_pal = 368, .panel = 287, .title = 299, .title_pal = 300, .music = 379, .logo = 430, .map = 192,
+	.book = 28, .book_pal = 27, .layout_main = 41, .layout_campaign = 43, .layout_game_menu = 44, .layout_end_menu = 46,
+	.layout_ask = 51, .missions = 53, .briefing = 64, .mission_title = 35, .objectives = 0,
+};
+
+static const ids_t *ids = &IDS_SHAREWARE;
+
+enum { SCREEN_VIDEO, SCREEN_TITLE, SCREEN_ACT, SCREEN_MENU, SCREEN_SINGLE, SCREEN_CAMPAIGN, SCREEN_BRIEFING, SCREEN_GAME, SCREEN_NAME, SCREEN_CONNECT, SCREEN_ADDRESS, SCREEN_GAMES, SCREEN_SETUP, SCREEN_CUSTOM };
+enum { ACT_NONE, ACT_SINGLE, ACT_CAMPAIGN, ACT_REPLAY, ACT_EXIT, ACT_HUMAN, ACT_ORC, ACT_BACK, ACT_PLAY, ACT_RESUME, ACT_QUIT,
+	ACT_GAME_MENU, ACT_END_MENU, ACT_ASK_RESTART, ACT_ASK_SURRENDER, ACT_ASK_QUIT, ACT_ASK_EXIT, ACT_RESTART, ACT_SURRENDER, ACT_MULTIPLAYER,
+	ACT_HELP, ACT_OPTIONS, ACT_SOUND, ACT_SPEED, ACT_PREFS, ACT_OK, ACT_CANCEL, ACT_TIPS, ACT_NEXT_TIP, ACT_OBJECTIVES, ACT_CUSTOM };
+enum { CONTROL_CHECK, CONTROL_RADIO, CONTROL_SLIDER };
+// cheats of the original game which stay active until they are typed again
+enum { CHEAT_GOD = 1, CHEAT_BUILD = 2, CHEAT_HATCHET = 4, CHEAT_SIGHT = 8, CHEAT_NEVER = 16, CHEAT_DISCO = 32, CHEAT_LEVELS = 64 };
+
+enum { DIALOG_NONE, DIALOG_MENU, DIALOG_END, DIALOG_ASK, DIALOG_VICTORY, DIALOG_DEFEAT,
+	DIALOG_HELP, DIALOG_OPTIONS, DIALOG_SOUND, DIALOG_SPEED, DIALOG_PREFS, DIALOG_TIPS, DIALOG_OBJECTIVES };
+enum { ORDER_STOP, ORDER_MOVE, ORDER_ATTACK, ORDER_HARVEST, ORDER_RETURN, ORDER_BUILD, ORDER_DEPOT, ORDER_WALL, ORDER_BOARD, ORDER_ABOARD };
+enum { TEXT_YELLOW, TEXT_WHITE, TEXT_GAME, TEXT_BOOK, TEXT_ACT }; // TEXT_GAME depends on the race, TEXT_BOOK is grey
+enum { COMMAND_NONE, COMMAND_SMART, COMMAND_MOVE, COMMAND_STOP, COMMAND_ATTACK, COMMAND_HARVEST, COMMAND_RETURN, COMMAND_PAGE, COMMAND_PLACE, COMMAND_TRAIN, COMMAND_CANCEL, COMMAND_UNLOAD, COMMAND_UPGRADE, COMMAND_RESEARCH, COMMAND_UNUSED };
+// variables of the computer scripts, the other ones are not understood yet
+enum {
+	AI_ATTACK = 0x09, AI_ATTACK_SEA = 0x0a, AI_ATTACK_AIR = 0x0b, // set to send these units to an attack
+	AI_SOLDIERS = 0x0d, AI_SOLDIERS_ON = 0x0e, AI_SHIPS = 0x0f, AI_SHIPS_ON = 0x10, AI_FLYERS = 0x11, AI_FLYERS_ON = 0x12,
+	AI_WORKERS = 0x13, AI_FOOTMEN = 0x14, AI_ARCHERS = 0x15, AI_CATAPULTS = 0x16, AI_KNIGHTS = 0x17, AI_TANKERS = 0x18, // wanted numbers of units
+	AI_SUBMARINES = 0x19, AI_TRANSPORTS = 0x1a, AI_BATTLESHIPS = 0x1b, AI_DESTROYERS = 0x1c, AI_MAGES = 0x1d, AI_MACHINES = 0x1e, AI_GRYPHONS = 0x20,
+	AI_BUILDS = 0x22, // number of entries of the build list which are wanted
+	AI_VARS = 0x23,
+};
+enum { CARRY_NONE, CARRY_GOLD, CARRY_LUMBER, CARRY_OIL };
+enum { ANIM_NONE, ANIM_DIE, ANIM_STILL, ANIM_MOVE, ANIM_ATTACK, ANIM_NOTHING }; // the order of the scripts of a unit
+
+// the archives of the game
+enum { ARC_MAIN, ARC_REZ, ARC_SND, ARC_STR, ARC_MUD, ARC_SPEECH, ARC_COUNT };
+
+static const char *ARCHIVES[ARC_COUNT] = { "MAINDAT.WAR", "REZDAT.WAR", "SNDDAT.WAR", "STRDAT.WAR", "MUDDAT.CUD", "SNDDAT.WAR" };
+
+// a block of memory
+typedef struct blob_t {
+	const uint8_t *data;
+	size_t size;
+} blob_t;
+
+// an opened archive, the entries are decompressed on the first access
+typedef struct archive_t {
+	blob_t file;
+	int count;
+	blob_t entry[RES_MAX];
+} archive_t;
+
+// bits of a Smacker stream, the lowest bit comes first
+typedef struct bits_t {
+	const uint8_t *data;
+	size_t size, pos; // pos is counted in bits
+} bits_t;
+
+// Huffman tree of 8 bit values
+typedef struct tree8_t {
+	uint32_t node[512];
+	int count;
+} tree8_t;
+
+// Huffman tree of 16 bit values, the last three values are cached in special leaves
+typedef struct tree16_t {
+	uint32_t *node;
+	int count, capacity, last[3];
+} tree16_t;
+
+enum { TREE_MMAP, TREE_MCLR, TREE_FULL, TREE_TYPE, TREE_COUNT };
+
+// a playing Smacker video
+typedef struct smk_t {
+	blob_t file;
+	int width, height, frames, frame;
+	uint64_t frame_time, next; // in nanoseconds
+	uint32_t audio_rate; // flags and sample rate of the first audio track
+	const uint8_t *sizes, *types;
+	size_t pos; // position of the next frame
+	tree16_t tree[TREE_COUNT];
+	uint8_t *image;
+	uint8_t palette[256][3];
+} smk_t;
+
+// a button of a menu
+typedef struct button_t {
+	int x, y, w, h;
+	const char *text;
+	int key, action;
+	bool enabled;
+	bool preferred; // has a border all the time
+} button_t;
+
+// a check box, radio button or slider of a dialog
+typedef struct control_t {
+	int kind, x, y, w;
+	uint8_t *value;
+	uint8_t set; // value of a radio button
+	const char *text;
+	int key;
+	bool enabled;
+} control_t;
+
+// the preferences of the player, they are stored in the preferences directory
+typedef struct settings_t {
+	uint8_t music, sound, speed, mouse_scroll, key_scroll; // sliders
+	uint8_t speech, feedback, building, war1_mouse, fog, terrain, tips; // switches
+	uint8_t tip; // the next hint which is shown
+} settings_t;
+
+// a unit or building on the map
+typedef struct unit_t {
+	bool used, hidden, working, built, rescued; // built: still under construction
+	uint8_t type, owner, order, carry, train, build, dir, dying; // train is the type + 1, 0 if nothing is trained
+	uint8_t research; // upgrade + 1, it uses the timer like the training
+	int16_t x, y, ox, oy, tx, ty, target, mine;
+	int hp, value, timer, wait;
+	uint16_t pc; // position inside of the animation script
+	uint8_t anim, sleep, frame;
+	uint8_t color; // of the side which it belonged to first
+} unit_t;
+
+// a button for the selected units
+typedef struct command_t {
+	uint8_t command, arg;
+	uint16_t icon;
+	char key;
+	const char *text;
+} command_t;
+
+// an arrow or axe on its way, the shooter is copied because it may die before it hits
+typedef struct missile_t {
+	bool used;
+	float x, y; // position on the map in pixels
+	unit_t from;
+	int source, target, age;
+	uint8_t target_type, target_owner;
+	bool wall; // aimed at the wall on a tile
+	int16_t tx, ty;
+} missile_t;
+
+// a computer player which follows a script
+typedef struct computer_t {
+	bool active;
+	uint8_t side; // humans or orcs
+	uint16_t pc, builds; // position inside of the script and of the build list
+	uint32_t wait;
+	uint8_t var[AI_VARS];
+} computer_t;
+
+// what a player orders, this is the only way to change a running game
+enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH };
+typedef struct action_t {
+	uint8_t kind, player, arg, count; // arg is a command or a type
+	int16_t x, y, target; // a position in pixels or tiles
+	uint16_t unit[9];
+} action_t;
+
+// the orders which are executed in one turn
+typedef struct turn_t {
+	int number;
+	bool ready; // all players have sent theirs
+	int count;
+	action_t action[NET_PLAYERS * NET_ACTIONS];
+} turn_t;
+
+// one row of the lobby
+typedef struct seat_t {
+	uint8_t state, side; // open, closed or taken; side as the map says, humans or orcs
+	bool ready;
+	char name[NET_NAME];
+} seat_t;
+
+// what the host decides for everybody
+typedef struct rules_t {
+	uint8_t fog, resources, era, units, position;
+	uint8_t enemies; // computer players of an own scenario, 0 for all
+} rules_t;
+
+// a game which has been found in the local network
+typedef struct found_t {
+	NET_Address *address;
+	uint64_t seen;
+	int taken, seats, scenario;
+	char name[NET_NAME];
+} found_t;
+
+// a place of a menu which can be clicked
+typedef struct spot_t {
+	int16_t x, y, w, h, arg;
+	uint8_t what;
+} spot_t;
+
+// a connection to another computer with the data which has arrived from it
+typedef struct peer_t {
+	NET_StreamSocket *socket;
+	uint8_t *data;
+	int size, slot, seat;
+	bool joined, rejected;
+} peer_t;
+
+// the whole engine state
+// FM operator and voice
+typedef struct fmop_t { float phase, step, level, sustain, attack, decay, release, env; uint8_t wave, stage, hold; } fmop_t;
+typedef struct fmvoice_t { bool on; uint8_t channel, key, feedback, additive; int left; float base, fb[2]; fmop_t op[2]; uint32_t age; } fmvoice_t;
+
+static struct state_t {
+	struct {
+		bool running, paused;
+		jmp_buf error;
+		char message[1024];
+		char root[1024]; // directory of the game data
+		char pref[1024]; // directory for the preferences
+	} core;
+	struct {
+		uint64_t last, accumulator;
+		uint32_t tick;
+	} time;
+	struct {
+		SDL_Window *window;
+		SDL_Renderer *renderer;
+		SDL_Texture *texture;
+		uint32_t palette[256];
+		uint8_t screen[VIDEO_WIDTH * VIDEO_HEIGHT]; // picture with palette indices
+		uint32_t pixels[VIDEO_WIDTH * VIDEO_HEIGHT]; // picture for the texture
+		int clip_x1, clip_y1, clip_x2, clip_y2;
+	} video;
+	struct {
+		SDL_AudioDeviceID device;
+		SDL_AudioStream *stream; // sound of the videos
+		SDL_AudioStream *music_stream;
+		SDL_AudioStream *voices[VOICES]; // sound effects, the first one is for the speech of the units
+	} audio;
+	struct {
+		blob_t bank; // instruments
+		blob_t song;
+		int track; // -1 when silent
+		bool loop, mute;
+		size_t pos, loop_pos;
+		int delay, loop_count;
+		float clock;
+		uint32_t age;
+		struct { uint8_t program, volume, expression; float bend; } channel[16];
+		fmvoice_t voice[MUSIC_VOICES];
+	} music;
+	struct {
+		int x, y;
+		float fx, fy; // the exact position, a caught mouse only reports its movement
+		bool inside, minimap;
+		bool up, down, west, east; // scroll keys
+		bool dragging;
+		int drag_x, drag_y;
+	} input;
+	struct {
+		int screen, ticks;
+		int video; // index of the running video
+		int count, pressed, fade;
+		button_t button[BUTTONS_MAX];
+		command_t command[COMMANDS_MAX];
+		int controls, held; // the slider which is dragged
+		control_t control[CONTROLS_MAX];
+	} ui;
+	smk_t smk;
+	settings_t settings, before; // the latter is restored by the cancel button of a dialog
+	int act_colors[2]; // palette entries of the text of an act
+	struct {
+		int last, played; // the sound which has been started last and the number of them
+		int unit, clicks; // a unit which is selected again and again gets angry
+		int help; // tick of the next possible call for help
+		bool mute;
+	} sound;
+	int mission; // of the campaign, starting with 0
+	struct {
+		int width, height, race;
+		int era; // look of the map: forest, winter or wasteland
+		bool army; // the player started with units, so losing all of them is a defeat
+		int tiles; // first resource of the tileset
+		uint16_t map[MAP_MAX * MAP_MAX]; // kind of terrain, as stored in the map
+		uint16_t look[MAP_MAX * MAP_MAX]; // megatile which is drawn
+		int forest, forests; // first megatile with trees and number of them
+		uint16_t occupied[MAP_MAX * MAP_MAX]; // index of the unit + 1
+		uint8_t explored[MAP_MAX * MAP_MAX], visible[MAP_MAX * MAP_MAX];
+		uint8_t seen[MAP_MAX * MAP_MAX]; // what every player of a match has explored, one bit for each
+		uint64_t seed; // of the random numbers of the simulation
+		uint32_t allowed[PLAYERS]; // what can be built and trained
+		uint32_t upgrades_allowed[PLAYERS], spells_allowed[PLAYERS];
+		uint64_t researched[PLAYERS]; // one bit for each upgrade
+		bool over; // the match is decided
+		int units;
+		unit_t unit[UNITS_MAX];
+		missile_t missile[MISSILES_MAX];
+		int wall_hp[2], wall_armor[2];
+		bool rescue[16]; // these players wait to be rescued
+		uint8_t wall_damage[MAP_MAX * MAP_MAX];
+		int selected, select[SELECT_MAX];
+		int page, place, targeting, dialog; // state of the command buttons
+		int question; // texts of the question which is asked
+		int gold[PLAYERS], lumber[PLAYERS], oil[PLAYERS];
+		int player; // the human player
+		computer_t computer[PLAYERS];
+		int cam_x, cam_y;
+		int tick;
+		int mark_x, mark_y, mark_ticks; // where the last order went to
+		int target, target_ticks; // or the unit which it went to
+		int cheats;
+		bool typing; // a message is being typed
+		char typed[48];
+		int message_ticks;
+		char message[96];
+	} game;
+	struct {
+		bool active, host, started, initialized;
+		bool custom; // not a match but an own scenario against the computer, it shares the settings
+		NET_Server *server;
+		peer_t peer[NET_PLAYERS]; // the clients of the host, a client only uses the first one for the host
+		int peers;
+		int players, slot; // wanted players and the own one
+		int humans; // one bit for every slot which takes part
+		int side[NET_PLAYERS]; // humans or orcs, -1 as the map says
+		int wanted; // own side from the command line
+		int automatic; // the host of the command line starts as soon as this many players are there
+		int seat; // own row of the lobby
+		seat_t seats[NET_PLAYERS];
+		rules_t rules;
+		int scenario; // built in map or -1
+		int starts, width; // of the map
+		char name[NET_NAME];
+		bool answered; // the client knows the lobby
+		NET_DatagramSocket *lan; // the host answers searches with it, a searching computer sends them
+		found_t found[NET_FOUND];
+		int games;
+		uint64_t searched;
+		int speed;
+		char map[1024];
+		int outgoing; // orders which wait to be sent
+		action_t out[NET_ACTIONS * 2];
+		turn_t turn[NET_RING];
+		struct { int number, mask, count[NET_PLAYERS]; uint64_t hash[NET_PLAYERS]; action_t action[NET_PLAYERS][NET_ACTIONS]; } pending[NET_RING]; // the host collects here
+		int turns; // turns which have been executed
+	} net;
+	struct { // menus of the multiplayer
+		char name[NET_NAME], address[64];
+		char notice[160]; // a message which has to be confirmed
+		int method, call, chosen, open, scroll; // open is the drop down list which is shown
+		bool scenarios; // the dialog which chooses a map
+		int pick, players, size; // its selection and filters
+		int spots, pressed;
+		struct { int x, y, h, max, grab; bool held; } bar; // the scroll bar of the visible list
+		spot_t spot[SPOTS_MAX];
+	} mp;
+	archive_t data[ARC_COUNT];
+} state;
+
+
+//==[[ Helper Routines ]]===============================================================================================
+
+// set the error message and invoke the error handler
+[[noreturn]] static void fail(const char *fmt, ...) {
+	va_list va;
+	va_start(va, fmt);
+	vsnprintf(state.core.message, sizeof(state.core.message), fmt, va);
+	va_end(va);
+	longjmp(state.core.error, 1);
+}
+
+// read little endian values, outside of the block everything is zero
+static uint32_t rd8(const blob_t b, const size_t p) { return p < b.size ? b.data[p] : 0; }
+static uint32_t rd16(const blob_t b, const size_t p) { return rd8(b, p) | (rd8(b, p + 1) << 8); }
+static uint32_t rd32(const blob_t b, const size_t p) { return rd16(b, p) | (rd16(b, p + 2) << 16); }
+static int rds16(const blob_t b, const size_t p) { return (int16_t)rd16(b, p); }
+
+static int clampi(const int v, const int a, const int b) { return v < a ? a : v > b ? b : v; }
+
+
+//==[[ Resource Routines ]]=============================================================================================
+
+// load a file from the directory of the game data
+static blob_t load_file(const char *name) {
+	char path[2048]; size_t size = 0;
+	SDL_snprintf(path, sizeof(path), "%s/%s", state.core.root, name);
+	void *data = SDL_LoadFile(path, &size);
+	return (blob_t){ data, data ? size : 0 };
+}
+
+// check if the game data is inside of this directory or one of its subdirectories
+static bool find_root(const char *path) {
+	static const char *subs[] = { "", "/DATA", "/DEMODATA" };
+	for (int i = 0; i < (int)SDL_arraysize(subs); i++) {
+		char name[2048];
+		SDL_snprintf(state.core.root, sizeof(state.core.root), "%s%s", path, subs[i]);
+		SDL_snprintf(name, sizeof(name), "%s/%s", state.core.root, ARCHIVES[ARC_MAIN]);
+		if (SDL_GetPathInfo(name, nullptr)) return true;
+	}
+	return false;
+}
+
+// locate the game data and open all archives, an explicit path wins
+static void open_archives(const char *path) {
+	const char *base = SDL_GetBasePath();
+	char *pref = SDL_GetPrefPath("echoes", "war2");
+	const char *roots[] = { ".", "data", base, pref }; // searched in this order
+	bool found = path && find_root(path);
+	for (int i = 0; i < (int)SDL_arraysize(roots) && !found && !path; i++) found = roots[i] && find_root(roots[i]);
+	SDL_free(pref);
+	if (!found) fail("Could not find %s in %s", ARCHIVES[ARC_MAIN], path ? path : "the current directory, ./data, next to the program or in the preferences directory");
+
+	for (int i = 0; i < ARC_COUNT; i++) {
+		archive_t *a = &state.data[i];
+		// the full version has its sound effects in SFXDAT.SUD, its SNDDAT.WAR is the speech of the CD
+		if (i == ARC_SPEECH && ids != &IDS_FULL) continue;
+		if (i == ARC_SND) a->file = load_file("SFXDAT.SUD");
+		if (!a->file.data) a->file = load_file(ARCHIVES[i]);
+		if (!a->file.data && (i == ARC_SND || i == ARC_MUD || i == ARC_SPEECH)) continue; // the game works without them
+		if (!a->file.data) fail("Could not load %s/%s", state.core.root, ARCHIVES[i]);
+		a->count = (int)rd16(a->file, 4);
+		const uint32_t magic = rd32(a->file, 0); // shareware and full version
+		if ((magic != 0x18 && magic != 0x19) || a->count > RES_MAX) fail("%s has an unknown format", ARCHIVES[i]);
+		if (i == ARC_MAIN && magic == 0x19) ids = &IDS_FULL;
+	}
+}
+
+// return a resource and decompress it on the first access, missing entries are empty
+static blob_t res(const int archive, const int id) {
+	archive_t *a = &state.data[archive];
+	if (id < 0 || id >= a->count) fail("Resource %d of %s does not exist", id, ARCHIVES[archive]);
+	if (a->entry[id].data) return a->entry[id];
+	const blob_t f = a->file;
+	size_t p = rd32(f, 8 + id * 4);
+	if (p == 0xffffffff) return (blob_t){};
+	// the shareware version has only a single byte left of the removed entries, they are treated as missing
+	size_t end = f.size;
+	for (int i = id + 1; i < a->count; i++) {
+		const uint32_t next = rd32(f, 8 + i * 4);
+		if (next != 0xffffffff) { end = next; break; }
+	}
+	if (p > end || end > f.size) fail("Resource %d of %s is damaged", id, ARCHIVES[archive]);
+	if (end - p < 4) return (blob_t){};
+	const uint32_t head = rd32(f, p);
+	const size_t size = head & 0xffffff;
+	p += 4;
+	if (!(head >> 24)) return a->entry[id] = (blob_t){ f.data + p, size < f.size - p ? size : f.size - p };
+
+	// LZSS with a 4 KiB window addressed by absolute positions
+	uint8_t *out = SDL_calloc(1, size + 1), window[4096] = {};
+	if (!out) fail("Out of memory");
+	size_t n = 0;
+	while (n < size && p < f.size) {
+		const uint32_t flags = rd8(f, p++);
+		for (int bit = 0; bit < 8 && n < size; bit++) {
+			if (flags & (1u << bit)) {
+				window[n & 4095] = out[n] = (uint8_t)rd8(f, p++); n++;
+			} else {
+				const uint32_t w = rd16(f, p); p += 2;
+				for (uint32_t i = 0; i < (w >> 12) + 3 && n < size; i++, n++) window[n & 4095] = out[n] = window[(w + i) & 4095];
+			}
+		}
+	}
+	return a->entry[id] = (blob_t){ out, size };
+}
+
+// release all archives
+static void close_archives(void) {
+	for (int k = 0; k < ARC_COUNT; k++) {
+		archive_t *a = &state.data[k];
+		for (int i = 0; i < a->count && i < RES_MAX; i++) {
+			// uncompressed resources are part of the archive
+			const uint8_t *data = a->entry[i].data;
+			if (data && (data < a->file.data || data >= a->file.data + a->file.size)) SDL_free((void *)data);
+		}
+		SDL_free((void *)a->file.data);
+	}
+}
+
+
+//==[[ Smacker Routines ]]==============================================================================================
+
+// read bits, behind the end of the data everything is zero
+static uint32_t get_bits(bits_t *b, const int count) {
+	uint32_t value = 0;
+	for (int i = 0; i < count; i++, b->pos++) {
+		if ((b->pos >> 3) < b->size) value |= (uint32_t)((b->data[b->pos >> 3] >> (b->pos & 7)) & 1) << i;
+	}
+	return value;
+}
+
+// read a tree of 8 bit values
+static void build_tree8(tree8_t *t, bits_t *b) {
+	if (t->count >= (int)SDL_arraysize(t->node)) fail("Damaged video");
+	const int i = t->count++;
+	if (!get_bits(b, 1)) { t->node[i] = get_bits(b, 8); return; }
+	build_tree8(t, b);
+	t->node[i] = SMK_NODE | (uint32_t)t->count;
+	build_tree8(t, b);
+}
+
+static int decode_tree8(const tree8_t *t, bits_t *b) {
+	int i = 0;
+	while (t->node[i] & SMK_NODE) i = get_bits(b, 1) ? (int)(t->node[i] & ~SMK_NODE) : i + 1;
+	return (int)t->node[i];
+}
+
+// read a tree of 16 bit values, their bytes are compressed with two smaller trees
+static void build_tree16(tree16_t *t, bits_t *b, const tree8_t *low, const tree8_t *high, const uint32_t *escape) {
+	if (t->count >= t->capacity) fail("Damaged video");
+	const int i = t->count++;
+	if (!get_bits(b, 1)) {
+		uint32_t value = (uint32_t)decode_tree8(low, b);
+		value |= (uint32_t)decode_tree8(high, b) << 8;
+		for (int k = 0; k < 3; k++) if (value == escape[k]) { t->last[k] = i; value = 0; break; }
+		t->node[i] = value;
+		return;
+	}
+	build_tree16(t, b, low, high, escape);
+	t->node[i] = SMK_NODE | (uint32_t)t->count;
+	build_tree16(t, b, low, high, escape);
+}
+
+static void load_tree16(tree16_t *t, bits_t *b, const uint32_t size) {
+	t->capacity = (int)(size / 4) + 16;
+	if (size > 1 << 22 || !(t->node = SDL_calloc((size_t)t->capacity + 3, sizeof(uint32_t)))) fail("Out of memory");
+	t->count = 0;
+	t->last[0] = t->last[1] = t->last[2] = -1;
+	if (get_bits(b, 1)) {
+		tree8_t part[2] = {};
+		for (int k = 0; k < 2; k++) {
+			if (get_bits(b, 1)) { build_tree8(&part[k], b); get_bits(b, 1); } else part[k].count = 1;
+		}
+		uint32_t escape[3];
+		for (int k = 0; k < 3; k++) escape[k] = get_bits(b, 16);
+		build_tree16(t, b, &part[0], &part[1], escape);
+		get_bits(b, 1);
+	} else t->count = 1;
+	for (int k = 0; k < 3; k++) if (t->last[k] < 0) t->last[k] = t->count++;
+}
+
+static uint32_t decode_tree16(tree16_t *t, bits_t *b) {
+	int i = 0;
+	while (t->node[i] & SMK_NODE) i = get_bits(b, 1) ? (int)(t->node[i] & ~SMK_NODE) : i + 1;
+	const uint32_t value = t->node[i];
+	if (value != t->node[t->last[0]]) {
+		t->node[t->last[2]] = t->node[t->last[1]];
+		t->node[t->last[1]] = t->node[t->last[0]];
+		t->node[t->last[0]] = value;
+	}
+	return value;
+}
+
+// stop the running video
+static void stop_video(void) {
+	for (int i = 0; i < TREE_COUNT; i++) SDL_free(state.smk.tree[i].node);
+	SDL_free(state.smk.image);
+	state.smk = (smk_t){};
+	if (state.audio.stream) SDL_ClearAudioStream(state.audio.stream);
+}
+
+// start to play a Smacker video
+static bool open_smk(const blob_t f) {
+	stop_video();
+	if (f.size < 104 || memcmp(f.data, "SMK2", 4)) return false;
+	smk_t *m = &state.smk;
+	m->file = f;
+	m->width = (int)rd32(f, 4); m->height = (int)rd32(f, 8); m->frames = (int)rd32(f, 12);
+	if (m->width < 4 || m->height < 4 || m->width > VIDEO_WIDTH || m->height > VIDEO_HEIGHT || m->frames < 1 || m->frames > 100000) return false;
+	const int rate = (int32_t)rd32(f, 16);
+	m->frame_time = rate > 0 ? (uint64_t)rate * 1000000 : rate < 0 ? (uint64_t)-(int64_t)rate * 10000 : 100000000;
+	m->audio_rate = rd32(f, 72);
+	const int entries = m->frames + (rd32(f, 20) & 1); // an optional ring frame follows the last one
+	const size_t trees = rd32(f, 52), start = 104 + (size_t)entries * 5;
+	if (start + trees > f.size) return false;
+	m->sizes = f.data + 104;
+	m->types = m->sizes + (size_t)entries * 4;
+	m->pos = start + trees;
+	if (!(m->image = SDL_calloc((size_t)m->width, (size_t)m->height))) fail("Out of memory");
+	bits_t b = { .data = f.data + start, .size = trees };
+	for (int i = 0; i < TREE_COUNT; i++) load_tree16(&m->tree[i], &b, rd32(f, 56 + i * 4));
+	if (state.audio.stream && (m->audio_rate & 0x40000000)) {
+		const SDL_AudioSpec spec = { .format = SDL_AUDIO_S16, .freq = (int)(m->audio_rate & 0xffffff), .channels = m->audio_rate & 0x10000000 ? 2 : 1 };
+		SDL_SetAudioStreamFormat(state.audio.stream, &spec, nullptr);
+	}
+	m->next = SDL_GetTicksNS();
+	return true;
+}
+
+// decode a changed palette, entries can be copied from the previous one
+static void smk_palette(const blob_t b) {
+	uint8_t old[256][3];
+	memcpy(old, state.smk.palette, sizeof(old));
+	size_t p = 0;
+	for (int i = 0; i < 256 && p < b.size;) {
+		const uint32_t code = rd8(b, p++);
+		if (code & 0x80) i += (int)(code & 0x7f) + 1;
+		else if (code & 0x40) {
+			int from = (int)rd8(b, p++);
+			for (int n = (int)(code & 0x3f) + 1; n && i < 256 && from < 256; n--) memcpy(state.smk.palette[i++], old[from++], 3);
+		} else {
+			const uint32_t color[3] = { code & 0x3f, rd8(b, p) & 0x3f, rd8(b, p + 1) & 0x3f };
+			p += 2;
+			for (int k = 0; k < 3; k++) state.smk.palette[i][k] = (uint8_t)((color[k] << 2) | (color[k] >> 4));
+			i++;
+		}
+	}
+}
+
+// decode the sound of one frame and add it to the audio stream
+static void smk_audio(const blob_t chunk) {
+	const uint32_t flags = state.smk.audio_rate;
+	if (!(flags & 0x80000000)) { if (state.audio.stream) SDL_PutAudioStreamData(state.audio.stream, chunk.data, (int)chunk.size); return; }
+	const size_t unpacked = rd32(chunk, 0);
+	if (chunk.size < 5 || unpacked > 1 << 22) return;
+	bits_t b = { .data = chunk.data + 4, .size = chunk.size - 4 };
+	if (!get_bits(&b, 1)) return;
+	const int stereo = (int)get_bits(&b, 1), wide = (int)get_bits(&b, 1);
+	tree8_t tree[4] = {};
+	for (int i = 0; i < 1 << (stereo + wide); i++) { get_bits(&b, 1); build_tree8(&tree[i], &b); get_bits(&b, 1); }
+	const size_t count = unpacked >> wide;
+	int16_t *out = SDL_malloc((count + 2) * sizeof(int16_t));
+	if (!out) fail("Out of memory");
+	uint32_t value[2] = {};
+	for (int c = stereo; c >= 0; c--) {
+		value[c] = get_bits(&b, wide ? 16 : 8);
+		if (wide) value[c] = ((value[c] & 0xff) << 8) | (value[c] >> 8);
+	}
+	for (size_t i = 0; i < count; i++) {
+		const int c = (int)i & stereo;
+		if (i > (size_t)stereo) {
+			uint32_t delta = (uint32_t)decode_tree8(&tree[c << wide], &b);
+			if (wide) delta |= (uint32_t)decode_tree8(&tree[(c << 1) + 1], &b) << 8;
+			value[c] = (value[c] + delta) & (wide ? 0xffff : 0xff);
+		}
+		out[i] = wide ? (int16_t)value[c] : (int16_t)(((int)value[c] - 128) * 256);
+	}
+	if (state.audio.stream) SDL_PutAudioStreamData(state.audio.stream, out, (int)(count * sizeof(int16_t)));
+	SDL_free(out);
+}
+
+// decode the picture of one frame, it is made of blocks of 4x4 pixels
+static void smk_image(const blob_t data) {
+	static const uint16_t longer[5] = { 128, 256, 512, 1024, 2048 };
+	smk_t *m = &state.smk;
+	bits_t b = { .data = data.data, .size = data.size };
+	for (int i = 0; i < TREE_COUNT; i++) for (int k = 0; k < 3; k++) m->tree[i].node[m->tree[i].last[k]] = 0;
+	const int columns = m->width / 4, blocks = columns * (m->height / 4);
+	for (int block = 0; block < blocks;) {
+		const uint32_t type = decode_tree16(&m->tree[TREE_TYPE], &b);
+		const int code = (int)(type >> 2) & 0x3f;
+		for (int run = code < 59 ? code + 1 : longer[code - 59]; run && block < blocks; run--, block++) {
+			uint8_t *out = m->image + (block / columns) * 4 * m->width + (block % columns) * 4;
+			switch (type & 3) {
+				case 0: { // two colors
+					const uint32_t colors = decode_tree16(&m->tree[TREE_MCLR], &b);
+					uint32_t map = decode_tree16(&m->tree[TREE_MMAP], &b);
+					for (int y = 0; y < 4; y++, out += m->width) for (int x = 0; x < 4; x++, map >>= 1) out[x] = (uint8_t)(map & 1 ? colors >> 8 : colors);
+					break;
+				}
+				case 1: // all pixels
+					for (int y = 0; y < 4; y++, out += m->width) {
+						const uint32_t right = decode_tree16(&m->tree[TREE_FULL], &b), left = decode_tree16(&m->tree[TREE_FULL], &b);
+						out[0] = (uint8_t)left; out[1] = (uint8_t)(left >> 8); out[2] = (uint8_t)right; out[3] = (uint8_t)(right >> 8);
+					}
+					break;
+				case 2: break; // unchanged
+				case 3: // one color
+					for (int y = 0; y < 4; y++, out += m->width) memset(out, (int)(type >> 8), 4);
+					break;
+			}
+		}
+	}
+}
+
+// decode the next frame
+static bool next_frame(void) {
+	smk_t *m = &state.smk;
+	if (!m->image || m->frame >= m->frames) return false;
+	const size_t size = rd32((blob_t){ m->sizes, (size_t)m->frames * 4 }, (size_t)m->frame * 4) & ~3u;
+	if (m->pos + size > m->file.size) return false;
+	const blob_t f = { m->file.data + m->pos, size };
+	const uint32_t type = m->types[m->frame];
+	size_t p = 0;
+	if (type & 1) {
+		const size_t length = (size_t)rd8(f, 0) * 4;
+		if (!length || length > f.size) return false;
+		smk_palette((blob_t){ f.data + 1, length - 1 });
+		p = length;
+	}
+	for (int track = 0; track < 7; track++) {
+		if (!(type & (2u << track))) continue;
+		const size_t length = rd32(f, p);
+		if (length < 4 || p + length > f.size) return false;
+		if (!track) smk_audio((blob_t){ f.data + p + 4, length - 4 });
+		p += length;
+	}
+	smk_image((blob_t){ f.data + p, f.size - p });
+	m->pos += size;
+	m->frame++;
+	return true;
+}
+
+
+//==[[ Music Routines ]]================================================================================================
+
+// instruments of the FM synthesizer: an index of patch, bank and offset, then for each a length, a transpose value and
+// the registers 0x20, 0x40, 0x60, 0x80, 0xe0 of the modulator, 0xc0 and the same five registers of the carrier
+static const uint8_t *find_timbre(const int patch, const int bank) {
+	const blob_t b = state.music.bank;
+	for (size_t p = 0; p + 6 <= b.size && rd8(b, p) != 0xff; p += 6) {
+		const size_t offset = rd32(b, p + 2);
+		if ((int)rd8(b, p) == patch && (int)rd8(b, p + 1) == bank && offset + 14 <= b.size) return b.data + offset;
+	}
+	return nullptr;
+}
+
+// the FM instruments of the original sound driver (DRIVERS/WARCRAFT.AD), the archives only hold the songs
+static const uint8_t INSTRUMENTS[] = {
+	0x00, 0x00, 0x40, 0x04, 0x00, 0x00, 0x01, 0x00, 0x4e, 0x04, 0x00, 0x00, 0x02, 0x00, 0x5c, 0x04, 0x00, 0x00, 0x03, 0x00,
+	0x6a, 0x04, 0x00, 0x00, 0x04, 0x00, 0x78, 0x04, 0x00, 0x00, 0x05, 0x00, 0x86, 0x04, 0x00, 0x00, 0x06, 0x00, 0x94, 0x04,
+	0x00, 0x00, 0x07, 0x00, 0xa2, 0x04, 0x00, 0x00, 0x08, 0x00, 0xb0, 0x04, 0x00, 0x00, 0x09, 0x00, 0xbe, 0x04, 0x00, 0x00,
+	0x0a, 0x00, 0xcc, 0x04, 0x00, 0x00, 0x0b, 0x00, 0xda, 0x04, 0x00, 0x00, 0x0c, 0x00, 0xe8, 0x04, 0x00, 0x00, 0x0d, 0x00,
+	0xf6, 0x04, 0x00, 0x00, 0x0e, 0x00, 0x04, 0x05, 0x00, 0x00, 0x0f, 0x00, 0x12, 0x05, 0x00, 0x00, 0x10, 0x00, 0x20, 0x05,
+	0x00, 0x00, 0x11, 0x00, 0x2e, 0x05, 0x00, 0x00, 0x12, 0x00, 0x3c, 0x05, 0x00, 0x00, 0x13, 0x00, 0x4a, 0x05, 0x00, 0x00,
+	0x14, 0x00, 0x58, 0x05, 0x00, 0x00, 0x15, 0x00, 0x66, 0x05, 0x00, 0x00, 0x16, 0x00, 0x74, 0x05, 0x00, 0x00, 0x17, 0x00,
+	0x82, 0x05, 0x00, 0x00, 0x18, 0x00, 0x90, 0x05, 0x00, 0x00, 0x19, 0x00, 0x9e, 0x05, 0x00, 0x00, 0x1a, 0x00, 0xac, 0x05,
+	0x00, 0x00, 0x1b, 0x00, 0xba, 0x05, 0x00, 0x00, 0x1c, 0x00, 0xc8, 0x05, 0x00, 0x00, 0x1d, 0x00, 0xd6, 0x05, 0x00, 0x00,
+	0x1e, 0x00, 0xe4, 0x05, 0x00, 0x00, 0x1f, 0x00, 0xf2, 0x05, 0x00, 0x00, 0x20, 0x00, 0x00, 0x06, 0x00, 0x00, 0x21, 0x00,
+	0x0e, 0x06, 0x00, 0x00, 0x22, 0x00, 0x1c, 0x06, 0x00, 0x00, 0x23, 0x00, 0x2a, 0x06, 0x00, 0x00, 0x24, 0x00, 0x38, 0x06,
+	0x00, 0x00, 0x25, 0x00, 0x46, 0x06, 0x00, 0x00, 0x26, 0x00, 0x54, 0x06, 0x00, 0x00, 0x27, 0x00, 0x62, 0x06, 0x00, 0x00,
+	0x28, 0x00, 0x70, 0x06, 0x00, 0x00, 0x29, 0x00, 0x7e, 0x06, 0x00, 0x00, 0x2a, 0x00, 0x8c, 0x06, 0x00, 0x00, 0x2b, 0x00,
+	0x9a, 0x06, 0x00, 0x00, 0x2c, 0x00, 0xa8, 0x06, 0x00, 0x00, 0x2d, 0x00, 0xb6, 0x06, 0x00, 0x00, 0x2e, 0x00, 0xc4, 0x06,
+	0x00, 0x00, 0x2f, 0x00, 0xd2, 0x06, 0x00, 0x00, 0x30, 0x00, 0xe0, 0x06, 0x00, 0x00, 0x31, 0x00, 0xee, 0x06, 0x00, 0x00,
+	0x32, 0x00, 0xfc, 0x06, 0x00, 0x00, 0x33, 0x00, 0x0a, 0x07, 0x00, 0x00, 0x34, 0x00, 0x18, 0x07, 0x00, 0x00, 0x35, 0x00,
+	0x26, 0x07, 0x00, 0x00, 0x36, 0x00, 0x34, 0x07, 0x00, 0x00, 0x37, 0x00, 0x42, 0x07, 0x00, 0x00, 0x38, 0x00, 0x50, 0x07,
+	0x00, 0x00, 0x39, 0x00, 0x5e, 0x07, 0x00, 0x00, 0x3a, 0x00, 0x6c, 0x07, 0x00, 0x00, 0x3b, 0x00, 0x7a, 0x07, 0x00, 0x00,
+	0x3c, 0x00, 0x88, 0x07, 0x00, 0x00, 0x3d, 0x00, 0x96, 0x07, 0x00, 0x00, 0x3e, 0x00, 0xa4, 0x07, 0x00, 0x00, 0x3f, 0x00,
+	0xb2, 0x07, 0x00, 0x00, 0x40, 0x00, 0xc0, 0x07, 0x00, 0x00, 0x41, 0x00, 0xce, 0x07, 0x00, 0x00, 0x42, 0x00, 0xdc, 0x07,
+	0x00, 0x00, 0x43, 0x00, 0xea, 0x07, 0x00, 0x00, 0x44, 0x00, 0xf8, 0x07, 0x00, 0x00, 0x45, 0x00, 0x06, 0x08, 0x00, 0x00,
+	0x46, 0x00, 0x14, 0x08, 0x00, 0x00, 0x47, 0x00, 0x22, 0x08, 0x00, 0x00, 0x48, 0x00, 0x30, 0x08, 0x00, 0x00, 0x49, 0x00,
+	0x3e, 0x08, 0x00, 0x00, 0x4a, 0x00, 0x4c, 0x08, 0x00, 0x00, 0x4b, 0x00, 0x5a, 0x08, 0x00, 0x00, 0x4c, 0x00, 0x68, 0x08,
+	0x00, 0x00, 0x4d, 0x00, 0x76, 0x08, 0x00, 0x00, 0x4e, 0x00, 0x84, 0x08, 0x00, 0x00, 0x4f, 0x00, 0x92, 0x08, 0x00, 0x00,
+	0x50, 0x00, 0xa0, 0x08, 0x00, 0x00, 0x51, 0x00, 0xae, 0x08, 0x00, 0x00, 0x52, 0x00, 0xbc, 0x08, 0x00, 0x00, 0x53, 0x00,
+	0xca, 0x08, 0x00, 0x00, 0x54, 0x00, 0xd8, 0x08, 0x00, 0x00, 0x55, 0x00, 0xe6, 0x08, 0x00, 0x00, 0x56, 0x00, 0xf4, 0x08,
+	0x00, 0x00, 0x57, 0x00, 0x02, 0x09, 0x00, 0x00, 0x58, 0x00, 0x10, 0x09, 0x00, 0x00, 0x59, 0x00, 0x1e, 0x09, 0x00, 0x00,
+	0x5a, 0x00, 0x2c, 0x09, 0x00, 0x00, 0x5b, 0x00, 0x3a, 0x09, 0x00, 0x00, 0x5c, 0x00, 0x48, 0x09, 0x00, 0x00, 0x5d, 0x00,
+	0x56, 0x09, 0x00, 0x00, 0x5e, 0x00, 0x64, 0x09, 0x00, 0x00, 0x5f, 0x00, 0x72, 0x09, 0x00, 0x00, 0x60, 0x00, 0x80, 0x09,
+	0x00, 0x00, 0x61, 0x00, 0x8e, 0x09, 0x00, 0x00, 0x62, 0x00, 0x9c, 0x09, 0x00, 0x00, 0x63, 0x00, 0xaa, 0x09, 0x00, 0x00,
+	0x64, 0x00, 0xb8, 0x09, 0x00, 0x00, 0x65, 0x00, 0xc6, 0x09, 0x00, 0x00, 0x66, 0x00, 0xd4, 0x09, 0x00, 0x00, 0x67, 0x00,
+	0xe2, 0x09, 0x00, 0x00, 0x68, 0x00, 0xf0, 0x09, 0x00, 0x00, 0x69, 0x00, 0xfe, 0x09, 0x00, 0x00, 0x6a, 0x00, 0x0c, 0x0a,
+	0x00, 0x00, 0x6b, 0x00, 0x1a, 0x0a, 0x00, 0x00, 0x6c, 0x00, 0x28, 0x0a, 0x00, 0x00, 0x6d, 0x00, 0x36, 0x0a, 0x00, 0x00,
+	0x6e, 0x00, 0x44, 0x0a, 0x00, 0x00, 0x6f, 0x00, 0x52, 0x0a, 0x00, 0x00, 0x70, 0x00, 0x60, 0x0a, 0x00, 0x00, 0x71, 0x00,
+	0x6e, 0x0a, 0x00, 0x00, 0x72, 0x00, 0x7c, 0x0a, 0x00, 0x00, 0x73, 0x00, 0x8a, 0x0a, 0x00, 0x00, 0x74, 0x00, 0x98, 0x0a,
+	0x00, 0x00, 0x75, 0x00, 0xa6, 0x0a, 0x00, 0x00, 0x76, 0x00, 0xb4, 0x0a, 0x00, 0x00, 0x77, 0x00, 0xc2, 0x0a, 0x00, 0x00,
+	0x78, 0x00, 0xd0, 0x0a, 0x00, 0x00, 0x79, 0x00, 0xde, 0x0a, 0x00, 0x00, 0x7a, 0x00, 0xec, 0x0a, 0x00, 0x00, 0x7b, 0x00,
+	0xfa, 0x0a, 0x00, 0x00, 0x7c, 0x00, 0x08, 0x0b, 0x00, 0x00, 0x7d, 0x00, 0x16, 0x0b, 0x00, 0x00, 0x7e, 0x00, 0x24, 0x0b,
+	0x00, 0x00, 0x7f, 0x00, 0x32, 0x0b, 0x00, 0x00, 0x23, 0x7f, 0x40, 0x0b, 0x00, 0x00, 0x24, 0x7f, 0x4e, 0x0b, 0x00, 0x00,
+	0x25, 0x7f, 0x5c, 0x0b, 0x00, 0x00, 0x26, 0x7f, 0x6a, 0x0b, 0x00, 0x00, 0x27, 0x7f, 0x78, 0x0b, 0x00, 0x00, 0x28, 0x7f,
+	0x86, 0x0b, 0x00, 0x00, 0x29, 0x7f, 0x94, 0x0b, 0x00, 0x00, 0x2a, 0x7f, 0xa2, 0x0b, 0x00, 0x00, 0x2b, 0x7f, 0xb0, 0x0b,
+	0x00, 0x00, 0x2c, 0x7f, 0xbe, 0x0b, 0x00, 0x00, 0x2d, 0x7f, 0xcc, 0x0b, 0x00, 0x00, 0x2e, 0x7f, 0xda, 0x0b, 0x00, 0x00,
+	0x2f, 0x7f, 0xe8, 0x0b, 0x00, 0x00, 0x30, 0x7f, 0xf6, 0x0b, 0x00, 0x00, 0x31, 0x7f, 0x04, 0x0c, 0x00, 0x00, 0x32, 0x7f,
+	0x12, 0x0c, 0x00, 0x00, 0x33, 0x7f, 0x20, 0x0c, 0x00, 0x00, 0x34, 0x7f, 0x2e, 0x0c, 0x00, 0x00, 0x35, 0x7f, 0x3c, 0x0c,
+	0x00, 0x00, 0x36, 0x7f, 0x4a, 0x0c, 0x00, 0x00, 0x37, 0x7f, 0x58, 0x0c, 0x00, 0x00, 0x38, 0x7f, 0x66, 0x0c, 0x00, 0x00,
+	0x39, 0x7f, 0x74, 0x0c, 0x00, 0x00, 0x3a, 0x7f, 0x82, 0x0c, 0x00, 0x00, 0x3b, 0x7f, 0x90, 0x0c, 0x00, 0x00, 0x3c, 0x7f,
+	0x9e, 0x0c, 0x00, 0x00, 0x3d, 0x7f, 0xac, 0x0c, 0x00, 0x00, 0x3e, 0x7f, 0xba, 0x0c, 0x00, 0x00, 0x3f, 0x7f, 0xc8, 0x0c,
+	0x00, 0x00, 0x40, 0x7f, 0xd6, 0x0c, 0x00, 0x00, 0x41, 0x7f, 0xe4, 0x0c, 0x00, 0x00, 0x42, 0x7f, 0xf2, 0x0c, 0x00, 0x00,
+	0x43, 0x7f, 0x00, 0x0d, 0x00, 0x00, 0x44, 0x7f, 0x0e, 0x0d, 0x00, 0x00, 0x45, 0x7f, 0x1c, 0x0d, 0x00, 0x00, 0x46, 0x7f,
+	0x2a, 0x0d, 0x00, 0x00, 0x47, 0x7f, 0x38, 0x0d, 0x00, 0x00, 0x48, 0x7f, 0x46, 0x0d, 0x00, 0x00, 0x49, 0x7f, 0x54, 0x0d,
+	0x00, 0x00, 0x4a, 0x7f, 0x62, 0x0d, 0x00, 0x00, 0x4b, 0x7f, 0x70, 0x0d, 0x00, 0x00, 0x4c, 0x7f, 0x7e, 0x0d, 0x00, 0x00,
+	0x4d, 0x7f, 0x8c, 0x0d, 0x00, 0x00, 0x4e, 0x7f, 0x9a, 0x0d, 0x00, 0x00, 0x4f, 0x7f, 0xa8, 0x0d, 0x00, 0x00, 0x50, 0x7f,
+	0xb6, 0x0d, 0x00, 0x00, 0x51, 0x7f, 0xc4, 0x0d, 0x00, 0x00, 0x52, 0x7f, 0xd2, 0x0d, 0x00, 0x00, 0x53, 0x7f, 0xe0, 0x0d,
+	0x00, 0x00, 0x54, 0x7f, 0xee, 0x0d, 0x00, 0x00, 0x55, 0x7f, 0xfc, 0x0d, 0x00, 0x00, 0x56, 0x7f, 0x0a, 0x0e, 0x00, 0x00,
+	0x57, 0x7f, 0x18, 0x0e, 0x00, 0x00, 0xff, 0xff, 0x0e, 0x00, 0x00, 0x01, 0x8f, 0xf2, 0xf4, 0x00, 0x08, 0x01, 0x06, 0xf2,
+	0xf7, 0x00, 0x0e, 0x00, 0x00, 0x01, 0x4b, 0xf2, 0xf4, 0x00, 0x08, 0x01, 0x00, 0xf2, 0xf7, 0x00, 0x0e, 0x00, 0x00, 0x01,
+	0x49, 0xf2, 0xf4, 0x00, 0x08, 0x01, 0x00, 0xf2, 0xf6, 0x00, 0x0e, 0x00, 0x00, 0x81, 0x12, 0xf2, 0xf7, 0x00, 0x06, 0x41,
+	0x00, 0xf2, 0xf7, 0x00, 0x0e, 0x00, 0x00, 0x01, 0x57, 0xf1, 0xf7, 0x00, 0x00, 0x01, 0x00, 0xf2, 0xf7, 0x00, 0x0e, 0x00,
+	0x00, 0x01, 0x93, 0xf1, 0xf7, 0x00, 0x00, 0x01, 0x00, 0xf2, 0xf7, 0x00, 0x0e, 0x00, 0x00, 0x13, 0x80, 0xfa, 0x32, 0x01,
+	0x08, 0x11, 0x0a, 0xf2, 0xf9, 0x01, 0x0e, 0x00, 0x00, 0x01, 0x92, 0xc2, 0xf8, 0x00, 0x0a, 0x01, 0x00, 0xc2, 0xf8, 0x00,
+	0x0e, 0x00, 0x00, 0x0c, 0x5c, 0xf6, 0xf4, 0x00, 0x00, 0x81, 0x00, 0xf3, 0xf5, 0x00, 0x0e, 0x00, 0x00, 0x09, 0x1b, 0xf4,
+	0xf2, 0x00, 0x02, 0x11, 0x80, 0xf2, 0xe2, 0x00, 0x0e, 0x00, 0x00, 0x17, 0x21, 0x54, 0xf4, 0x00, 0x02, 0x01, 0x00, 0xf4,
+	0xf4, 0x00, 0x0e, 0x00, 0x00, 0x98, 0x62, 0xf3, 0xf6, 0x00, 0x00, 0x81, 0x00, 0xf2, 0xf6, 0x00, 0x0e, 0x00, 0x00, 0x18,
+	0x23, 0xf6, 0xf6, 0x00, 0x00, 0x01, 0x00, 0xe7, 0xf7, 0x00, 0x0e, 0x00, 0x00, 0x15, 0x91, 0xf6, 0xf6, 0x00, 0x04, 0x01,
+	0x00, 0xf6, 0xf6, 0x00, 0x0e, 0x00, 0x00, 0x03, 0x94, 0xd4, 0xf3, 0x00, 0x06, 0x40, 0x40, 0xa3, 0xf3, 0x00, 0x0e, 0x00,
+	0x00, 0x03, 0x49, 0x75, 0xf5, 0x01, 0x04, 0x81, 0x80, 0xb5, 0xf5, 0x00, 0x0e, 0x00, 0x00, 0x71, 0x92, 0xf6, 0x14, 0x00,
+	0x02, 0x31, 0x00, 0xf1, 0x07, 0x00, 0x0e, 0x00, 0x00, 0x72, 0x14, 0xc7, 0x58, 0x00, 0x02, 0x30, 0x00, 0xc7, 0x08, 0x00,
+	0x0e, 0x00, 0x00, 0x70, 0x44, 0xaa, 0x18, 0x00, 0x04, 0xb1, 0x00, 0x8a, 0x08, 0x00, 0x0e, 0x00, 0x00, 0x61, 0x80, 0x87,
+	0x05, 0x01, 0x07, 0x30, 0x03, 0x87, 0x05, 0x00, 0x0e, 0x00, 0x00, 0x61, 0x13, 0x97, 0x04, 0x01, 0x00, 0xb1, 0x80, 0x55,
+	0x04, 0x00, 0x0e, 0x00, 0x00, 0x24, 0x48, 0x98, 0x2a, 0x01, 0x0c, 0xb1, 0x00, 0x46, 0x1a, 0x00, 0x0e, 0x00, 0x00, 0x61,
+	0x13, 0x91, 0x06, 0x01, 0x0a, 0x21, 0x00, 0x61, 0x07, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x13, 0x71, 0x06, 0x00, 0x06, 0xa1,
+	0x89, 0x61, 0x07, 0x00, 0x0e, 0x00, 0x00, 0x23, 0x9d, 0xa4, 0x74, 0x01, 0x0c, 0x71, 0x80, 0xf2, 0xf8, 0x00, 0x0e, 0x00,
+	0x00, 0x03, 0x54, 0xf3, 0x9a, 0x01, 0x0c, 0x11, 0x00, 0xf1, 0xe7, 0x00, 0x0e, 0x00, 0x00, 0x23, 0x5f, 0xf1, 0x3a, 0x00,
+	0x00, 0x21, 0x00, 0xf2, 0xf8, 0x00, 0x0e, 0x00, 0x00, 0x03, 0x87, 0xf6, 0x22, 0x01, 0x06, 0x21, 0x80, 0xf3, 0xf8, 0x00,
+	0x0e, 0x00, 0x00, 0x03, 0x47, 0xf9, 0x54, 0x00, 0x00, 0x21, 0x00, 0xf6, 0x3a, 0x00, 0x0e, 0x00, 0x00, 0x23, 0x4a, 0x91,
+	0x41, 0x01, 0x08, 0x21, 0x05, 0x84, 0x19, 0x00, 0x0e, 0x00, 0x00, 0x23, 0x4a, 0x95, 0x19, 0x01, 0x08, 0x21, 0x00, 0x94,
+	0x19, 0x00, 0x0e, 0x00, 0x00, 0x09, 0xa1, 0x20, 0x4f, 0x00, 0x08, 0x84, 0x80, 0xd1, 0xf8, 0x00, 0x0e, 0x00, 0x00, 0x21,
+	0x1e, 0x94, 0x06, 0x00, 0x02, 0xa2, 0x00, 0xc3, 0xa6, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x12, 0xf1, 0x28, 0x00, 0x0a, 0x31,
+	0x00, 0xf1, 0x18, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x8d, 0xf1, 0xe8, 0x00, 0x0a, 0x31, 0x00, 0xf1, 0x78, 0x00, 0x0e, 0x00,
+	0x00, 0x31, 0x5b, 0x51, 0x28, 0x00, 0x0c, 0x32, 0x00, 0x71, 0x48, 0x00, 0x0e, 0x00, 0x00, 0x01, 0x8b, 0xa1, 0x9a, 0x00,
+	0x08, 0x21, 0x40, 0xf2, 0xdf, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x8b, 0xa2, 0x16, 0x00, 0x08, 0x21, 0x08, 0xa1, 0xdf, 0x00,
+	0x0e, 0x00, 0x00, 0x31, 0x8b, 0xf4, 0xe8, 0x00, 0x0a, 0x31, 0x00, 0xf1, 0x78, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x12, 0xf1,
+	0x28, 0x00, 0x0a, 0x31, 0x00, 0xf1, 0x18, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x15, 0xdd, 0x13, 0x01, 0x08, 0x21, 0x00, 0x56,
+	0x26, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x16, 0xdd, 0x13, 0x01, 0x08, 0x21, 0x00, 0x66, 0x06, 0x00, 0x0e, 0x00, 0x00, 0x71,
+	0x49, 0xd1, 0x1c, 0x01, 0x08, 0x31, 0x00, 0x61, 0x0c, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x4d, 0x71, 0x12, 0x01, 0x02, 0x23,
+	0x80, 0x72, 0x06, 0x00, 0x0e, 0x00, 0x00, 0xf1, 0x8d, 0x7f, 0x00, 0x00, 0x00, 0x21, 0x00, 0x7f, 0x16, 0x01, 0x0e, 0x00,
+	0x00, 0x11, 0x0d, 0x95, 0x75, 0x00, 0x00, 0x01, 0x80, 0xc5, 0xf5, 0x01, 0x0e, 0x00, 0x00, 0x22, 0x97, 0xf2, 0x73, 0x00,
+	0x02, 0x31, 0x80, 0xf3, 0xf3, 0x00, 0x0e, 0x00, 0x00, 0x10, 0x41, 0xf5, 0x05, 0x01, 0x06, 0x11, 0x00, 0xf4, 0xc3, 0x00,
+	0x0e, 0x00, 0x00, 0xc1, 0x8b, 0x96, 0x10, 0x00, 0x06, 0x21, 0x00, 0x62, 0x16, 0x01, 0x0e, 0x00, 0x00, 0xc1, 0x8e, 0x96,
+	0x10, 0x00, 0x06, 0x21, 0x00, 0x32, 0x15, 0x01, 0x0e, 0x00, 0x00, 0xa1, 0x97, 0xc4, 0x12, 0x00, 0x0e, 0x61, 0x00, 0x5f,
+	0x06, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x18, 0xc1, 0x22, 0x00, 0x0c, 0x61, 0x00, 0x4f, 0x05, 0x00, 0x0e, 0x00, 0x00, 0xb1,
+	0xcd, 0xe4, 0x10, 0x00, 0x00, 0x62, 0x83, 0x6a, 0x05, 0x00, 0x0e, 0x00, 0x00, 0xa1, 0x90, 0x74, 0x39, 0x00, 0x00, 0x61,
+	0x00, 0x71, 0x67, 0x00, 0x0e, 0x00, 0x00, 0x71, 0x57, 0x54, 0x05, 0x00, 0x0c, 0x72, 0x00, 0x7a, 0x05, 0x00, 0x0e, 0x00,
+	0x00, 0x91, 0x0d, 0x75, 0xf5, 0x00, 0x0e, 0x40, 0x00, 0xa4, 0x44, 0x01, 0x0e, 0x00, 0x00, 0x21, 0x92, 0x64, 0x25, 0x00,
+	0x0c, 0x21, 0x01, 0x8f, 0x08, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x93, 0x74, 0x16, 0x00, 0x0c, 0x21, 0x00, 0x8f, 0x07, 0x00,
+	0x0e, 0x00, 0x00, 0x21, 0x94, 0x64, 0x17, 0x00, 0x0c, 0x61, 0x00, 0x82, 0x37, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x43, 0x9e,
+	0x17, 0x01, 0x02, 0x21, 0x00, 0x62, 0x2c, 0x01, 0x0e, 0x00, 0x00, 0x61, 0x94, 0x53, 0x19, 0x00, 0x0a, 0x21, 0x04, 0x7f,
+	0x07, 0x00, 0x0e, 0x00, 0x00, 0x61, 0x8f, 0x74, 0x18, 0x00, 0x0a, 0x22, 0x00, 0x84, 0x08, 0x00, 0x0e, 0x00, 0x00, 0xa1,
+	0x86, 0x72, 0x55, 0x01, 0x00, 0x21, 0x83, 0x71, 0x18, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x4d, 0x54, 0x3c, 0x00, 0x08, 0x21,
+	0x00, 0xa6, 0x1c, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x8f, 0x93, 0x02, 0x01, 0x08, 0x61, 0x00, 0x72, 0x0b, 0x00, 0x0e, 0x00,
+	0x00, 0x31, 0x8e, 0x93, 0x03, 0x01, 0x08, 0x61, 0x00, 0x72, 0x09, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x91, 0x93, 0x03, 0x01,
+	0x0a, 0x61, 0x00, 0x82, 0x09, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x8e, 0x93, 0x0f, 0x01, 0x0a, 0x61, 0x00, 0x72, 0x0f, 0x00,
+	0x0e, 0x00, 0x00, 0x71, 0x4a, 0xa5, 0x16, 0x00, 0x08, 0x21, 0x00, 0x8f, 0x0a, 0x00, 0x0e, 0x00, 0x00, 0x31, 0x90, 0x7e,
+	0x17, 0x01, 0x06, 0x21, 0x00, 0x8b, 0x0c, 0x01, 0x0e, 0x00, 0x00, 0x71, 0x4a, 0x88, 0x0a, 0x00, 0x00, 0x31, 0x00, 0x81,
+	0x19, 0x01, 0x0e, 0x00, 0x00, 0x32, 0x4a, 0x96, 0x21, 0x00, 0x04, 0x61, 0x00, 0x72, 0x18, 0x00, 0x0e, 0x00, 0x00, 0xe2,
+	0x59, 0x85, 0x4a, 0x00, 0x00, 0xe1, 0x00, 0x85, 0x1a, 0x00, 0x0e, 0x00, 0x00, 0xe1, 0x48, 0x87, 0x28, 0x00, 0x00, 0xe1,
+	0x00, 0x75, 0x19, 0x00, 0x0e, 0x00, 0x00, 0xa1, 0x9c, 0x75, 0x1f, 0x00, 0x02, 0x21, 0x00, 0x75, 0x0a, 0x00, 0x0e, 0x00,
+	0x00, 0x31, 0x8b, 0x84, 0x58, 0x00, 0x00, 0x21, 0x00, 0x65, 0x1a, 0x00, 0x0e, 0x00, 0x00, 0xe1, 0x4c, 0x66, 0x56, 0x00,
+	0x00, 0xa1, 0x00, 0x65, 0x26, 0x00, 0x0e, 0x00, 0x00, 0x62, 0xcb, 0x76, 0x46, 0x00, 0x00, 0xa1, 0x00, 0x55, 0x36, 0x00,
+	0x0e, 0x00, 0x00, 0x62, 0x99, 0x57, 0x07, 0x00, 0x0b, 0xa1, 0x00, 0x56, 0x07, 0x00, 0x0e, 0x00, 0x00, 0x62, 0x93, 0x77,
+	0x07, 0x00, 0x0b, 0xa1, 0x00, 0x76, 0x07, 0x00, 0x0e, 0x00, 0x00, 0x22, 0x59, 0xff, 0x03, 0x02, 0x00, 0x21, 0x00, 0xff,
+	0x0f, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x0e, 0xff, 0x0f, 0x01, 0x00, 0x21, 0x00, 0xff, 0x0f, 0x01, 0x0e, 0x00, 0x00, 0x22,
+	0x46, 0x86, 0x55, 0x00, 0x00, 0x21, 0x80, 0x64, 0x18, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x45, 0x66, 0x12, 0x00, 0x00, 0xa1,
+	0x00, 0x96, 0x0a, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x8b, 0x92, 0x2a, 0x01, 0x00, 0x22, 0x00, 0x91, 0x2a, 0x00, 0x0e, 0x00,
+	0x00, 0xa2, 0x9e, 0xdf, 0x05, 0x00, 0x02, 0x61, 0x40, 0x6f, 0x07, 0x00, 0x0e, 0x00, 0x00, 0x20, 0x1a, 0xef, 0x01, 0x00,
+	0x00, 0x60, 0x00, 0x8f, 0x06, 0x02, 0x0e, 0x00, 0x00, 0x21, 0x8f, 0xf1, 0x29, 0x00, 0x0a, 0x21, 0x80, 0xf4, 0x09, 0x00,
+	0x0e, 0x00, 0x00, 0x77, 0xa5, 0x53, 0x94, 0x00, 0x02, 0xa1, 0x00, 0xa0, 0x05, 0x00, 0x0e, 0x00, 0x00, 0x61, 0x1f, 0xa8,
+	0x11, 0x00, 0x0a, 0xb1, 0x80, 0x25, 0x03, 0x00, 0x0e, 0x00, 0x00, 0x61, 0x17, 0x91, 0x34, 0x00, 0x0c, 0x61, 0x00, 0x55,
+	0x16, 0x00, 0x0e, 0x00, 0x00, 0x71, 0x5d, 0x54, 0x01, 0x00, 0x00, 0x72, 0x00, 0x6a, 0x03, 0x00, 0x0e, 0x00, 0x00, 0x21,
+	0x97, 0x21, 0x43, 0x00, 0x08, 0xa2, 0x00, 0x42, 0x35, 0x00, 0x0e, 0x00, 0x00, 0xa1, 0x1c, 0xa1, 0x77, 0x01, 0x00, 0x21,
+	0x00, 0x31, 0x47, 0x01, 0x0e, 0x00, 0x00, 0x21, 0x89, 0x11, 0x33, 0x00, 0x0a, 0x61, 0x03, 0x42, 0x25, 0x00, 0x0e, 0x00,
+	0x00, 0x61, 0x8e, 0x12, 0x45, 0x00, 0x08, 0x21, 0x84, 0x5f, 0x04, 0x01, 0x0e, 0x00, 0x00, 0x3a, 0xce, 0xf8, 0xf6, 0x00,
+	0x02, 0x51, 0x00, 0x86, 0x02, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x15, 0x21, 0x23, 0x01, 0x00, 0x21, 0x00, 0x41, 0x13, 0x00,
+	0x0e, 0x00, 0x00, 0x06, 0x5b, 0x74, 0x95, 0x00, 0x00, 0x01, 0x00, 0xa5, 0x72, 0x00, 0x0e, 0x00, 0x00, 0x22, 0x92, 0xb1,
+	0x81, 0x00, 0x0c, 0x61, 0x83, 0xf2, 0x26, 0x00, 0x0e, 0x00, 0x00, 0x41, 0x4d, 0xf1, 0x51, 0x01, 0x00, 0x42, 0x00, 0xf2,
+	0xf5, 0x00, 0x0e, 0x00, 0x00, 0x61, 0x94, 0x11, 0x51, 0x01, 0x06, 0xa3, 0x80, 0x11, 0x13, 0x00, 0x0e, 0x00, 0x00, 0x61,
+	0x8c, 0x11, 0x31, 0x00, 0x06, 0xa1, 0x80, 0x1d, 0x03, 0x00, 0x0e, 0x00, 0x00, 0xa4, 0x4c, 0xf3, 0x73, 0x01, 0x04, 0x61,
+	0x00, 0x81, 0x23, 0x00, 0x0e, 0x00, 0x00, 0x02, 0x85, 0xd2, 0x53, 0x00, 0x00, 0x07, 0x03, 0xf2, 0xf6, 0x01, 0x0e, 0x00,
+	0x00, 0x11, 0x0c, 0xa3, 0x11, 0x01, 0x00, 0x13, 0x80, 0xa2, 0xe5, 0x00, 0x0e, 0x00, 0x00, 0x11, 0x06, 0xf6, 0x41, 0x01,
+	0x04, 0x11, 0x00, 0xf2, 0xe6, 0x02, 0x0e, 0x00, 0x00, 0x93, 0x91, 0xd4, 0x32, 0x00, 0x08, 0x91, 0x00, 0xeb, 0x11, 0x01,
+	0x0e, 0x00, 0x00, 0x04, 0x4f, 0xfa, 0x56, 0x00, 0x0c, 0x01, 0x00, 0xc2, 0x05, 0x00, 0x0e, 0x00, 0x00, 0x21, 0x49, 0x7c,
+	0x20, 0x00, 0x06, 0x22, 0x00, 0x6f, 0x0c, 0x01, 0x0e, 0x00, 0x00, 0x31, 0x85, 0xdd, 0x33, 0x01, 0x0a, 0x21, 0x00, 0x56,
+	0x16, 0x00, 0x0e, 0x00, 0x00, 0x20, 0x04, 0xda, 0x05, 0x02, 0x06, 0x21, 0x81, 0x8f, 0x0b, 0x00, 0x0e, 0x00, 0x00, 0x05,
+	0x6a, 0xf1, 0xe5, 0x00, 0x06, 0x03, 0x80, 0xc3, 0xe5, 0x00, 0x0e, 0x00, 0x00, 0x07, 0x15, 0xec, 0x26, 0x00, 0x0a, 0x02,
+	0x00, 0xf8, 0x16, 0x00, 0x0e, 0x00, 0x00, 0x05, 0x9d, 0x67, 0x35, 0x00, 0x08, 0x01, 0x00, 0xdf, 0x05, 0x00, 0x0e, 0x00,
+	0x00, 0x18, 0x96, 0xfa, 0x28, 0x00, 0x0a, 0x12, 0x00, 0xf8, 0xe5, 0x00, 0x0e, 0x00, 0x00, 0x10, 0x86, 0xa5, 0x06, 0x01,
+	0x06, 0x00, 0x03, 0xfa, 0x04, 0x00, 0x0e, 0x00, 0x00, 0x11, 0x41, 0xf8, 0x47, 0x02, 0x04, 0x10, 0x03, 0xf3, 0x03, 0x00,
+	0x0e, 0x00, 0x00, 0x0e, 0x09, 0xa5, 0x02, 0x02, 0x0e, 0x00, 0x00, 0xa7, 0x17, 0x00, 0x0e, 0x00, 0x00, 0x0e, 0x00, 0x1e,
+	0x00, 0x00, 0x0e, 0x00, 0x00, 0x18, 0xfe, 0x03, 0x0e, 0x00, 0x00, 0x06, 0x80, 0xf8, 0x24, 0x00, 0x0e, 0x03, 0x88, 0x56,
+	0x84, 0x02, 0x0e, 0x00, 0x00, 0x0e, 0x00, 0xf8, 0x00, 0x00, 0x0e, 0xd0, 0x05, 0x34, 0x04, 0x03, 0x0e, 0x00, 0x00, 0x0e,
+	0x00, 0xf6, 0x00, 0x00, 0x0e, 0xc0, 0x00, 0x1f, 0x02, 0x03, 0x0e, 0x00, 0x00, 0xd5, 0x95, 0x37, 0xa3, 0x00, 0x00, 0xda,
+	0x40, 0x56, 0x37, 0x00, 0x0e, 0x00, 0x00, 0x35, 0x5c, 0xb2, 0x61, 0x02, 0x0a, 0x14, 0x08, 0xf4, 0x15, 0x00, 0x0e, 0x00,
+	0x00, 0x0e, 0x00, 0xf6, 0x00, 0x00, 0x0e, 0xd0, 0x00, 0x4f, 0xf5, 0x03, 0x0e, 0x00, 0x00, 0x26, 0x00, 0xff, 0x01, 0x00,
+	0x0e, 0xe4, 0x00, 0x12, 0x16, 0x01, 0x0e, 0x00, 0x00, 0x00, 0x00, 0xf3, 0xf0, 0x00, 0x0e, 0x00, 0x00, 0xf6, 0xc9, 0x02,
+	0x0e, 0x00, 0x23, 0x10, 0x40, 0xb7, 0xf6, 0x00, 0x06, 0x11, 0x00, 0xf0, 0x05, 0x00, 0x0e, 0x00, 0x23, 0x10, 0x40, 0xb7,
+	0xf6, 0x00, 0x06, 0x11, 0x00, 0xf0, 0x05, 0x00, 0x0e, 0x00, 0x31, 0x06, 0x07, 0xf5, 0x0b, 0x00, 0x0a, 0x02, 0x00, 0xf6,
+	0x08, 0x00, 0x0e, 0x00, 0x30, 0x0e, 0x09, 0xa5, 0x02, 0x02, 0x0e, 0x00, 0x00, 0xa7, 0x17, 0x00, 0x0e, 0x00, 0x3a, 0x0e,
+	0x00, 0xff, 0x01, 0x00, 0x0e, 0x0e, 0x00, 0xff, 0x08, 0x00, 0x0e, 0x00, 0x3c, 0x0e, 0x09, 0xa5, 0x02, 0x02, 0x0e, 0x00,
+	0x00, 0xa7, 0x17, 0x00, 0x0e, 0x00, 0x2f, 0x00, 0x06, 0xf3, 0x09, 0x02, 0x04, 0x00, 0x00, 0xf6, 0x05, 0x00, 0x0e, 0x00,
+	0x3c, 0x0c, 0x00, 0xf6, 0x06, 0x00, 0x0e, 0x12, 0x00, 0xfb, 0x47, 0x02, 0x0e, 0x00, 0x31, 0x00, 0x06, 0xf3, 0x09, 0x02,
+	0x04, 0x00, 0x00, 0xf6, 0x05, 0x00, 0x0e, 0x00, 0x48, 0x0c, 0x00, 0xf6, 0x04, 0x00, 0x0e, 0x12, 0x05, 0xcb, 0x44, 0x02,
+	0x0e, 0x00, 0x33, 0x00, 0x06, 0xf3, 0x09, 0x02, 0x04, 0x00, 0x00, 0xf6, 0x05, 0x00, 0x0e, 0x00, 0x54, 0x0c, 0x00, 0xf6,
+	0x01, 0x00, 0x0a, 0x12, 0x00, 0xcb, 0x42, 0x02, 0x0e, 0x00, 0x36, 0x00, 0x06, 0xf3, 0x09, 0x02, 0x04, 0x00, 0x00, 0xf6,
+	0x05, 0x00, 0x0e, 0x00, 0x39, 0x00, 0x06, 0xf3, 0x09, 0x02, 0x04, 0x00, 0x00, 0xf6, 0x05, 0x00, 0x0e, 0x00, 0x48, 0x0e,
+	0x00, 0xf0, 0x00, 0x00, 0x0e, 0x40, 0x00, 0x9f, 0x04, 0x03, 0x0e, 0x00, 0x3c, 0x00, 0x06, 0xf3, 0x09, 0x02, 0x04, 0x00,
+	0x00, 0xf6, 0x05, 0x00, 0x0e, 0x00, 0x4c, 0x0e, 0x08, 0xf8, 0x42, 0x00, 0x0e, 0x07, 0x4a, 0xf4, 0xe4, 0x03, 0x0e, 0x00,
+	0x24, 0x0e, 0x00, 0xf5, 0x30, 0x00, 0x0e, 0x50, 0x04, 0x9f, 0x03, 0x00, 0x0e, 0x00, 0x24, 0x0e, 0x0a, 0xe4, 0xe4, 0x03,
+	0x06, 0x07, 0x5d, 0xf5, 0xe5, 0x01, 0x0e, 0x00, 0x5d, 0x0e, 0x02, 0x94, 0x04, 0x02, 0x0a, 0x00, 0x0a, 0x87, 0xf7, 0x00,
+	0x0e, 0x00, 0x48, 0x4e, 0x00, 0xf6, 0x00, 0x00, 0x0e, 0x1e, 0x00, 0x9f, 0x03, 0x02, 0x0e, 0x00, 0x53, 0x11, 0x45, 0xf8,
+	0x37, 0x02, 0x08, 0x10, 0x08, 0xf3, 0x05, 0x00, 0x0e, 0x00, 0x54, 0x0e, 0x00, 0xf6, 0x00, 0x00, 0x0e, 0x50, 0x00, 0x9f,
+	0x02, 0x03, 0x0e, 0x00, 0x24, 0x00, 0x00, 0xff, 0x00, 0x01, 0x0c, 0x10, 0x00, 0xff, 0x14, 0x00, 0x0e, 0x00, 0x4d, 0x0e,
+	0x08, 0xf8, 0x42, 0x00, 0x0e, 0x07, 0x4a, 0xf4, 0xe4, 0x03, 0x0e, 0x00, 0x3c, 0x06, 0x0b, 0xf5, 0x0c, 0x00, 0x06, 0x02,
+	0x00, 0xf5, 0x08, 0x00, 0x0e, 0x00, 0x41, 0x01, 0x00, 0xfa, 0xbf, 0x00, 0x07, 0x02, 0x00, 0xc8, 0x97, 0x00, 0x0e, 0x00,
+	0x3b, 0x01, 0x51, 0xfa, 0x87, 0x00, 0x06, 0x01, 0x00, 0xfa, 0xb7, 0x00, 0x0e, 0x00, 0x33, 0x01, 0x54, 0xfa, 0x8d, 0x00,
+	0x06, 0x02, 0x00, 0xf8, 0xb8, 0x00, 0x0e, 0x00, 0x2d, 0x01, 0x59, 0xfa, 0x88, 0x00, 0x06, 0x02, 0x00, 0xf8, 0xb6, 0x00,
+	0x0e, 0x00, 0x47, 0x01, 0x00, 0xf9, 0x0a, 0x03, 0x0e, 0x00, 0x00, 0xfa, 0x06, 0x00, 0x0e, 0x00, 0x3c, 0x00, 0x80, 0xf9,
+	0x89, 0x03, 0x0e, 0x00, 0x00, 0xf6, 0x6c, 0x00, 0x0e, 0x00, 0x3a, 0x03, 0x80, 0xf8, 0x88, 0x03, 0x0f, 0x0c, 0x08, 0xf6,
+	0xb6, 0x00, 0x0e, 0x00, 0x35, 0x03, 0x85, 0xf8, 0x88, 0x03, 0x0f, 0x0c, 0x00, 0xf6, 0xb6, 0x00, 0x0e, 0x00, 0x40, 0x0e,
+	0x40, 0x76, 0x4f, 0x00, 0x0e, 0x00, 0x03, 0x77, 0x18, 0x02, 0x0e, 0x00, 0x47, 0x0e, 0x40, 0xc8, 0x49, 0x00, 0x0e, 0x03,
+	0x00, 0x9b, 0x69, 0x02, 0x0e, 0x00, 0x3d, 0xd7, 0xdc, 0xad, 0x05, 0x03, 0x0e, 0xc7, 0x00, 0x8d, 0x05, 0x00, 0x0e, 0x00,
+	0x3d, 0xd7, 0xdc, 0xa8, 0x04, 0x03, 0x0e, 0xc7, 0x00, 0x88, 0x04, 0x00, 0x0e, 0x00, 0x2c, 0x80, 0x00, 0xf6, 0x06, 0x03,
+	0x0e, 0x11, 0x00, 0x67, 0x17, 0x03, 0x0e, 0x00, 0x28, 0x80, 0x00, 0xf5, 0x05, 0x02, 0x0e, 0x11, 0x09, 0x46, 0x16, 0x03,
+	0x0e, 0x00, 0x45, 0x06, 0x3f, 0x00, 0xf4, 0x00, 0x01, 0x15, 0x00, 0xf7, 0xf5, 0x00, 0x0e, 0x00, 0x44, 0x02, 0x00, 0xfc,
+	0xf4, 0x01, 0x06, 0x12, 0x05, 0xf7, 0xf4, 0x00, 0x0e, 0x00, 0x3f, 0x06, 0x3f, 0x00, 0xf4, 0x00, 0x01, 0x12, 0x00, 0xf7,
+	0xf5, 0x00, 0x0e, 0x00, 0x4a, 0x01, 0x58, 0x67, 0xe7, 0x00, 0x00, 0x02, 0x00, 0x75, 0x07, 0x00, 0x0e, 0x00, 0x3c, 0x41,
+	0x45, 0xf8, 0x48, 0x00, 0x00, 0x42, 0x08, 0x75, 0x05, 0x00, 0x0e, 0x00, 0x50, 0x0a, 0x40, 0xe0, 0xf0, 0x03, 0x08, 0x1e,
+	0x4e, 0xff, 0x05, 0x00, 0x0e, 0x00, 0x40, 0x0a, 0x7c, 0xe0, 0xf0, 0x03, 0x08, 0x1e, 0x52, 0xff, 0x02, 0x00, 0x0e, 0x00,
+	0x48, 0x0e, 0x40, 0x7a, 0x4a, 0x00, 0x0e, 0x00, 0x08, 0x7b, 0x1b, 0x02, 0x0e, 0x00, 0x49, 0x0e, 0x0a, 0xe4, 0xe4, 0x03,
+	0x06, 0x07, 0x40, 0x55, 0x39, 0x01, 0x0e, 0x00, 0x46, 0x05, 0x05, 0xf9, 0x32, 0x03, 0x0e, 0x04, 0x40, 0xd6, 0xa5, 0x00,
+	0x0e, 0x00, 0x44, 0x02, 0x3f, 0x00, 0xf3, 0x03, 0x08, 0x15, 0x00, 0xf7, 0xf5, 0x00, 0x0e, 0x00, 0x30, 0x01, 0x4f, 0xfa,
+	0x8d, 0x00, 0x07, 0x02, 0x00, 0xf8, 0xb5, 0x00, 0x0e, 0x00, 0x35, 0x00, 0x00, 0xf6, 0x0c, 0x00, 0x04, 0x00, 0x00, 0xf6,
+	0x06, 0x00,
+};
+
+static void load_instruments(void) {
+	state.music.bank = (blob_t){ INSTRUMENTS, sizeof(INSTRUMENTS) };
+}
+
+// find a chunk of a XMIDI file, returns the position of its data or 0
+static size_t xmi_chunk(const blob_t b, const char *id) {
+	for (size_t p = 0; p + 8 <= b.size; p += 2) if (memcmp(b.data + p, id, 4) == 0) return p + 8;
+	return 0;
+}
+
+// start a song, a looping song repeats itself and others are followed by the next one
+static void play_music(const int track, const bool loop) {
+	auto m = &state.music;
+	if (m->track == track) return;
+	m->track = track;
+	m->loop = loop;
+	m->song = (blob_t){};
+	memset(m->voice, 0, sizeof(m->voice));
+	if (state.audio.music_stream) SDL_ClearAudioStream(state.audio.music_stream);
+	if (track < 0 || !m->bank.data) return;
+	int best = 1 << 30;
+	for (int version = 0; version < MUSIC_VERSIONS; version++) { // use the one with the most known instruments
+		const int id = ids->music + version * MUSIC_SONGS + track;
+		if (id >= state.data[ARC_MAIN].count) continue;
+		const blob_t b = res(ARC_MAIN, id);
+		const size_t timb = xmi_chunk(b, "TIMB"), events = xmi_chunk(b, "EVNT");
+		if (!events) continue;
+		int missing = 0;
+		if (timb) for (uint32_t i = 0; i < rd16(b, timb); i++) if (!find_timbre((int)rd8(b, timb + 2 + i * 2), (int)rd8(b, timb + 3 + i * 2))) missing++;
+		if (missing < best) { best = missing; m->song = b; m->pos = m->loop_pos = events; }
+	}
+	m->delay = m->loop_count = 0;
+	for (int i = 0; i < 16; i++) {
+		m->channel[i].program = 0; m->channel[i].volume = 100;
+		m->channel[i].expression = 127; m->channel[i].bend = 1.0f;
+	}
+}
+
+// start a note on a free FM voice
+static void note_on(const int channel, const int key, const int velocity, const int duration) {
+	const uint8_t *t = channel == 9 ? find_timbre(key, 127) : find_timbre(state.music.channel[channel].program, 0);
+	if (!t || !velocity) return;
+	fmvoice_t *v = &state.music.voice[0];
+	for (int i = 0; i < MUSIC_VOICES; i++) {
+		fmvoice_t *o = &state.music.voice[i];
+		if (!o->on) { v = o; break; }
+		if (o->age < v->age) v = o;
+	}
+	*v = (fmvoice_t){ .on = true, .channel = (uint8_t)channel, .key = (uint8_t)key, .left = duration, .age = ++state.music.age };
+	const int transpose = (int8_t)t[2], note = channel == 9 ? transpose : key + transpose; // drums have a fixed note
+	const uint8_t *reg = t + 3;
+	v->base = 440.0f * SDL_powf(2.0f, (float)(note - 69) / 12.0f);
+	v->feedback = (reg[5] >> 1) & 7; v->additive = reg[5] & 1;
+	const float gain = ((float)velocity / 127.0f) * ((float)state.music.channel[channel].volume / 127.0f) * ((float)state.music.channel[channel].expression / 127.0f);
+	for (int i = 0; i < 2; i++) {
+		fmop_t *o = &v->op[i];
+		const uint8_t *r = reg + i * 6;
+		const uint32_t am = r[0], tl = r[1], ad = r[2], sr = r[3];
+		static const float multiple[16] = { 0.5f, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 12, 12, 15, 15 };
+		o->step = v->base * multiple[am & 15] / AUDIO_RATE;
+		o->wave = r[4] & 3;
+		o->hold = (am >> 5) & 1;
+		o->level = (float)(tl & 63) * 0.75f;
+		if (i == 1 || v->additive) o->level += -20.0f * SDL_log10f((float)SDL_max((int)(gain * 1000), 1) / 1000.0f);
+		o->sustain = (sr >> 4) == 15 ? 93.0f : (float)(sr >> 4) * 3.0f;
+		const float scale = (float)clampi(note / 12 - 1, 0, 7) * ((am & 16) ? 0.5f : 0.125f);
+		const int rates[3] = { (int)(ad >> 4), (int)(ad & 15), (int)(sr & 15) };
+		float speed[3];
+		for (int k = 0; k < 3; k++) speed[k] = rates[k] ? SDL_powf(2.0f, (float)(rates[k] - 1) + scale) / AUDIO_RATE : 0;
+		o->attack = speed[0] * 96.0f / 2.826f * 2.0f;
+		o->decay = speed[1] * 96.0f / 39.28f;
+		o->release = speed[2] * 96.0f / 39.28f;
+		o->env = 96.0f;
+	}
+}
+
+// read a variable length number
+static uint32_t read_varlen(void) {
+	uint32_t v = 0, c;
+	do { c = rd8(state.music.song, state.music.pos++); v = (v << 7) | (c & 127); } while ((c & 128) && state.music.pos < state.music.song.size);
+	return v;
+}
+
+// the song has reached its end
+static void end_music(void) {
+	auto m = &state.music;
+	if (m->loop) { m->pos = m->loop_pos; m->delay = MUSIC_RATE; return; }
+	// the songs of the battle take turns: two of the humans or two of the orcs
+	const int next = m->track ^ 1;
+	m->track = -1;
+	play_music(next, false);
+}
+
+// process one tick of the XMIDI sequence
+static void music_tick(void) {
+	auto m = &state.music;
+	const blob_t s = m->song;
+	for (int i = 0; i < MUSIC_VOICES; i++) {
+		fmvoice_t *v = &m->voice[i];
+		if (v->on && v->left > 0 && !--v->left) v->op[0].stage = v->op[1].stage = 3;
+	}
+	if (m->delay > 0) { m->delay--; return; }
+	while (m->pos < s.size) {
+		const uint32_t c = rd8(s, m->pos);
+		if (c < 0x80) { // delta time
+			int d = 0;
+			while (m->pos < s.size && rd8(s, m->pos) < 0x80) d += (int)rd8(s, m->pos++);
+			if (d) { m->delay = d - 1; return; }
+			continue;
+		}
+		m->pos++;
+		const int ch = c & 15;
+		const uint32_t a = rd8(s, m->pos), b = rd8(s, m->pos + 1);
+		switch (c >> 4) {
+			case 0x9: { // XMIDI notes carry their length
+				m->pos += 2;
+				const int duration = (int)read_varlen(); // not inside of the macro, it would be read twice
+				note_on(ch, (int)a, (int)b, SDL_max(duration, 1));
+				break;
+			}
+			case 0xb:
+				m->pos += 2;
+				if (a == 7) m->channel[ch].volume = (uint8_t)b;
+				if (a == 11) m->channel[ch].expression = (uint8_t)b;
+				if (a == 116) { m->loop_pos = m->pos; m->loop_count = (int)b; } // start of a loop
+				if (a == 117 && m->loop) { // end of a loop, a count of zero means forever
+					if (m->loop_count != 1) m->pos = m->loop_pos;
+					if (m->loop_count > 1) m->loop_count--;
+				}
+				break;
+			case 0xc: m->pos++; m->channel[ch].program = (uint8_t)a; break;
+			case 0xe: m->pos += 2; m->channel[ch].bend = SDL_powf(2.0f, (float)((int)((b << 7) | a) - 8192) / 8192.0f * 2.0f / 12.0f); break;
+			case 0xd: m->pos++; break;
+			case 0xf:
+				if (ch == 15) m->pos++;
+				if (ch == 15 && a == 0x2f) { end_music(); return; }
+				m->pos += read_varlen();
+				break;
+			default: m->pos += 2; break;
+		}
+	}
+	end_music();
+}
+
+// calculate one sample of an FM operator
+static float fm_sample(fmop_t *o, const float bend, const float modulation) {
+	switch (o->stage) {
+		case 0: o->env -= o->attack * (o->env * 0.08f + 0.5f); if (o->env <= 0) { o->env = 0; o->stage = 1; } break;
+		case 1: o->env += o->decay; if (o->env >= o->sustain) { o->env = o->sustain; o->stage = 2; } break;
+		case 2: if (!o->hold) o->env += o->release; break;
+		default: o->env += o->release; break;
+	}
+	if (o->env > 96.0f) o->env = 96.0f;
+	o->phase += o->step * bend;
+	o->phase -= SDL_floorf(o->phase);
+	float p = o->phase + modulation;
+	p -= SDL_floorf(p);
+	float v = SDL_sinf(p * 2.0f * SDL_PI_F);
+	if (o->wave == 1) v = v > 0 ? v : 0;
+	if (o->wave == 2) v = SDL_fabsf(v);
+	if (o->wave == 3) v = (p < 0.25f || (p >= 0.5f && p < 0.75f)) ? SDL_fabsf(v) : 0;
+	return v * SDL_powf(2.0f, (o->env + o->level) * -0.16609640f);
+}
+
+// render the music
+static void mix_music(int16_t *out, const int count) {
+	auto m = &state.music;
+	for (int i = 0; i < count; i++) {
+		float sum = 0;
+		if (m->song.data && !m->mute) {
+			m->clock += (float)MUSIC_RATE / AUDIO_RATE;
+			if (m->clock >= 1.0f) { m->clock -= 1.0f; music_tick(); }
+			for (int k = 0; k < MUSIC_VOICES; k++) {
+				fmvoice_t *v = &m->voice[k];
+				if (!v->on) continue;
+				const float bend = m->channel[v->channel].bend;
+				const float fb = v->feedback ? (v->fb[0] + v->fb[1]) * 0.5f * SDL_powf(2.0f, (float)v->feedback - 6.0f) : 0;
+				const float mod = fm_sample(&v->op[0], bend, fb);
+				v->fb[1] = v->fb[0]; v->fb[0] = mod;
+				const float car = fm_sample(&v->op[1], bend, v->additive ? 0 : mod * 4.0f);
+				sum += (v->additive ? mod + car : car) * 2500.0f;
+				if (v->op[1].env >= 96.0f && v->op[1].stage) v->on = false;
+			}
+		}
+		out[i] = (int16_t)clampi((int)sum, -32768, 32767);
+	}
+}
+
+// select the song which fits to what is on the screen
+static void choose_music(void) {
+	const int race = state.game.race;
+	switch (state.ui.screen) {
+		case SCREEN_VIDEO: case SCREEN_ACT: play_music(-1, false); break; // videos and acts have their own sound
+		case SCREEN_BRIEFING: play_music(SONG_BRIEFING + race, true); break;
+		case SCREEN_GAME:
+			if (state.game.dialog == DIALOG_VICTORY) play_music(SONG_VICTORY + race, true);
+			else if (state.game.dialog == DIALOG_DEFEAT) play_music(SONG_DEFEAT, true);
+			else if (state.game.cheats & CHEAT_DISCO) play_music(SONG_DISCO, true);
+			else {
+				const int first = race ? SONG_ORC : SONG_HUMAN;
+				if (state.music.track != first + 1) play_music(first, false);
+			}
+			break;
+		default: play_music(SONG_MENU, true); break;
+	}
+}
+
+// keep enough music queued
+static void update_music(void) {
+	int16_t samples[AUDIO_CHUNK];
+	if (!state.audio.music_stream || state.core.paused) return;
+	choose_music();
+	while (SDL_GetAudioStreamQueued(state.audio.music_stream) < AUDIO_BUFFER * (int)sizeof(int16_t)) {
+		mix_music(samples, AUDIO_CHUNK);
+		if (!SDL_PutAudioStreamData(state.audio.music_stream, samples, sizeof(samples))) break;
+	}
+}
+
+
+//==[[ Drawing Routines ]]==============================================================================================
+
+// limit all drawing to an area
+static void set_clip(const int x, const int y, const int w, const int h) {
+	state.video.clip_x1 = clampi(x, 0, VIDEO_WIDTH); state.video.clip_y1 = clampi(y, 0, VIDEO_HEIGHT);
+	state.video.clip_x2 = clampi(x + w, 0, VIDEO_WIDTH); state.video.clip_y2 = clampi(y + h, 0, VIDEO_HEIGHT);
+}
+
+static void pset(const int x, const int y, const int color) {
+	if (x < state.video.clip_x1 || y < state.video.clip_y1 || x >= state.video.clip_x2 || y >= state.video.clip_y2) return;
+	state.video.screen[y * VIDEO_WIDTH + x] = (uint8_t)color;
+}
+
+static void fill_rect(const int x, const int y, const int w, const int h, const int color) {
+	for (int v = 0; v < h; v++) for (int u = 0; u < w; u++) pset(x + u, y + v, color);
+}
+
+static void draw_rect(const int x, const int y, const int w, const int h, const int color) {
+	fill_rect(x, y, w, 1, color); fill_rect(x, y + h - 1, w, 1, color);
+	fill_rect(x, y, 1, h, color); fill_rect(x + w - 1, y, 1, h, color);
+}
+
+// activate a palette of the VGA hardware with 6 bits per color
+static void set_palette(const blob_t pal) {
+	for (int i = 0; i < 256; i++) {
+		uint32_t color = 0;
+		for (int k = 0; k < 3; k++) {
+			const uint32_t c = rd8(pal, (size_t)i * 3 + (size_t)k) & 0x3f;
+			color = (color << 8) | (c << 2) | (c >> 4);
+		}
+		state.video.palette[i] = (color << 8) | 255;
+	}
+}
+
+// The water and the waves at the coast are animated by rotating ranges of the palette.
+static const struct { uint8_t first, last; } CYCLES[] = { { 38, 47 }, { 240, 244 } };
+
+static void cycle_palette(const uint64_t step) {
+	for (int i = 0; i < (int)SDL_arraysize(CYCLES); i++) {
+		const int first = CYCLES[i].first, count = CYCLES[i].last - first + 1, shift = (int)(step % (uint64_t)count);
+		uint32_t colors[16];
+		for (int k = 0; k < count; k++) colors[(k + shift) % count] = state.video.palette[first + k];
+		memcpy(&state.video.palette[first], colors, (size_t)count * sizeof(uint32_t));
+	}
+}
+
+// find the palette entry which is closest to a color
+static int find_color(const int r, const int g, const int b) {
+	int best = 0, distance = INT32_MAX;
+	for (int i = 0; i < 256; i++) {
+		const uint32_t c = state.video.palette[i];
+		const int dr = (int)(c >> 24) - r, dg = (int)((c >> 16) & 255) - g, db = (int)((c >> 8) & 255) - b;
+		const int d = dr * dr + dg * dg + db * db;
+		if (d < distance) { distance = d; best = i; }
+	}
+	return best;
+}
+
+// draw pixels, the transparent color is skipped (-1 for none)
+static void draw_pixels(const uint8_t *pixels, const int w, const int h, const int x, const int y, const int transparent) {
+	for (int v = 0; v < h; v++) for (int u = 0; u < w; u++) if (pixels[v * w + u] != transparent) pset(x + u, y + v, pixels[v * w + u]);
+}
+
+// draw a picture with its size in front of the pixels
+static void draw_image(const int archive, const int id, const int x, const int y) {
+	const blob_t b = res(archive, id);
+	const int w = (int)rd16(b, 0), h = (int)rd16(b, 2);
+	if (w && h && (size_t)w * (size_t)h + 4 <= b.size) draw_pixels(b.data + 4, w, h, x, y, -1);
+}
+
+// draw a frame of the buttons, their pixels are not compressed
+static void draw_widget(const int race, const int frame, const int x, const int y) {
+	const blob_t b = res(ARC_REZ, REZ_WIDGETS + race);
+	if (frame < 0 || frame >= (int)rd16(b, 0)) return;
+	const size_t head = 6 + (size_t)frame * 8, offset = rd32(b, head + 4);
+	const int w = (int)rd8(b, head + 2), h = (int)rd8(b, head + 3);
+	if (offset + (size_t)w * (size_t)h <= b.size) draw_pixels(b.data + offset, w, h, x + (int)rd8(b, head), y + (int)rd8(b, head + 1), 255);
+}
+
+// draw a compressed frame of a sprite, the player colors are replaced
+static void draw_sprite(const int id, const int frame, const int x, const int y, const bool flip, const int player) {
+	const blob_t b = res(ARC_MAIN, id);
+	if (frame < 0 || frame >= (int)rd16(b, 0)) return;
+	const int width = (int)rd16(b, 2);
+	const size_t head = 6 + (size_t)frame * 8, offset = rd32(b, head + 4);
+	const int left = (int)rd8(b, head), top = (int)rd8(b, head + 1), w = (int)rd8(b, head + 2), h = (int)rd8(b, head + 3);
+	for (int v = 0; v < h; v++) {
+		size_t p = offset + rd16(b, offset + (size_t)v * 2);
+		for (int u = 0; u < w && p < b.size;) {
+			const uint32_t code = rd8(b, p++);
+			if (code & 0x80) { u += (int)(code & 0x7f); continue; }
+			const bool repeat = code & 0x40;
+			const int count = (int)(repeat ? code & 0x3f : code);
+			if (!count) break;
+			for (int i = 0; i < count && u < w; i++, u++) {
+				int color = (int)rd8(b, repeat ? p : p + (size_t)i);
+				if (color >= PLAYER_COLOR && color < PLAYER_COLOR + 4) color += (player & 7) * 4;
+				pset(x + (flip ? width - 1 - left - u : left + u), y + top + v, color);
+			}
+			p += repeat ? 1 : (size_t)count;
+		}
+	}
+}
+
+// draw an uncompressed frame of a sprite
+static void draw_frame(const int id, const int frame, const int x, const int y) {
+	const blob_t b = res(ARC_MAIN, id);
+	if (frame < 0 || frame >= (int)rd16(b, 0)) return;
+	const size_t head = 6 + (size_t)frame * 8, offset = rd32(b, head + 4);
+	const int w = (int)rd8(b, head + 2), h = (int)rd8(b, head + 3);
+	if (offset + (size_t)w * (size_t)h <= b.size) draw_pixels(b.data + offset, w, h, x + (int)rd8(b, head), y + (int)rd8(b, head + 1), 255);
+}
+
+// return the offset of a character inside of the font or 0
+static size_t glyph(const blob_t f, const int c) {
+	if (c < (int)rd8(f, 4) || c > (int)rd8(f, 5)) return 0;
+	return rd32(f, 8 + (size_t)(c - (int)rd8(f, 4)) * 4);
+}
+
+// width of a space, measured in the original for the large and the small font
+static int space_width(const int font) {
+	const int width = (int)rd8(res(ARC_MAIN, font), 6);
+	return font == (ids->font + 2) ? width / 3 : width / 2 + 1;
+}
+
+// return the width of a text, the codes to highlight letters are not visible
+static int text_width(const int font, const char *s) {
+	const blob_t f = res(ARC_MAIN, font);
+	int width = 0;
+	for (; *s; s++) {
+		const size_t p = (uint8_t)*s >= 32 ? glyph(f, (uint8_t)*s) : 0;
+		if (p) width += (int)(rd8(f, p) + rd8(f, p + 2)) + 1;
+		else if (*s == ' ') width += space_width(font);
+	}
+	return width;
+}
+
+// draw a text, letters between \x04 and \x01 have the second color
+static void draw_text(const int font, int x, const int y, const char *s, const int style) {
+	static const uint8_t ramps[3][5][3] = { // yellow, white and the grey of the briefing, the last one is the shadow
+		{ { 244, 224, 32 }, { 208, 192, 28 }, { 168, 140, 16 }, { 96, 48, 0 }, { 0, 0, 0 } },
+		{ { 252, 252, 252 }, { 252, 252, 252 }, { 156, 156, 156 }, { 108, 108, 108 }, { 0, 0, 0 } },
+		{ { 231, 231, 231 }, { 198, 198, 198 }, { 166, 166, 166 }, { 138, 138, 138 }, { 0, 0, 0 } },
+	};
+	const blob_t f = res(ARC_MAIN, font);
+	int colors[3][8] = {};
+	for (int k = 0; k < 3; k++) for (int i = 1; i <= 5; i++) colors[k][i] = find_color(ramps[k][i - 1][0], ramps[k][i - 1][1], ramps[k][i - 1][2]);
+	// inside of the game humans read white text with yellow letters, orcs the other way round
+	const bool orc_text = style == TEXT_GAME && state.game.race;
+	bool marked = false;
+	for (; *s; s++) {
+		if (*s == 4 || *s == 1) { marked = *s == 4; continue; }
+		const size_t p = (uint8_t)*s >= 32 ? glyph(f, (uint8_t)*s) : 0;
+		if (!p) { if (*s == ' ') x += space_width(font); continue; }
+		const int w = (int)rd8(f, p), h = (int)rd8(f, p + 1), left = (int)rd8(f, p + 2), top = (int)rd8(f, p + 3);
+		size_t at = p + 4;
+		for (int i = 0; i < w * h && at < f.size; i++) {
+			const uint32_t code = rd8(f, at++);
+			i += (int)(code >> 3);
+			const int color = (int)(code & 7);
+			if (i < w * h && color >= 1 && color <= 5) pset(x + left + i % w, y + top + i / w, style == TEXT_ACT ? state.act_colors[color == 5] : colors[style == TEXT_BOOK ? 2 : orc_text ? marked : style == TEXT_GAME ? !marked : marked || style][color]);
+		}
+		x += w + left + 1;
+	}
+}
+
+
+//==[[ Game Data Routines ]]============================================================================================
+
+// return the n-th text of a table
+static const char *game_text(const int id, const int n) {
+	const blob_t b = res(ARC_STR, id);
+	if (n < 0 || n >= (int)rd16(b, 0)) return "";
+	const size_t p = rd16(b, 2 + (size_t)n * 2);
+	if (p >= b.size || !memchr(b.data + p, 0, b.size - p)) return "";
+	return (const char *)b.data + p;
+}
+
+// The full version is used in its own language, its texts are encoded with code page 437. The shareware does not
+// have all of them in the same places and gets the English ones of the engine.
+static const char *localized(const int table, const int n, const char *english) {
+	if (!ids->full) return english;
+	const char *text = game_text(table, n);
+	return *text ? text : english;
+}
+
+// the unit types of the first missions with their sprite and icon, the statistics are read from the data files
+typedef struct info_t {
+	uint8_t type;
+	uint16_t sprite, icon;
+	int size, hp, armor, basic, pierce, range, sight, react_computer, react_human, gold, lumber, time, oil, box; // box is the size of the selection
+	bool arms, plates; // better weapons and armor work for this unit
+} info_t;
+
+static info_t RESEARCH[UPGRADES]; // only the icon, the time and the costs are used
+static uint32_t RESEARCH_BIT[UPGRADES]; // permission of a map
+
+static info_t INFO[] = {
+	{ .type = 0, .sprite = 45, .icon = 2 }, // footman
+	{ .type = 1, .sprite = 46, .icon = 3 }, // grunt
+	{ .type = 2, .sprite = 47, .icon = 0 }, // peasant
+	{ .type = 3, .sprite = 48, .icon = 1 }, // peon
+	{ .type = 8, .sprite = 53, .icon = 4 }, // elven archer
+	{ .type = 9, .sprite = 54, .icon = 5 }, // troll axethrower
+	{ .type = 26, .sprite = 59, .icon = 18 }, // oil tanker
+	{ .type = 27, .sprite = 60, .icon = 19 },
+	{ .type = 30, .sprite = 61, .icon = 22 }, // destroyer
+	{ .type = 31, .sprite = 62, .icon = 23 },
+	{ .type = 53, .sprite = 54, .icon = 5 }, // Zuljin
+	{ .type = 58, .sprite = 134, .icon = 38 }, // farm
+	{ .type = 59, .sprite = 135, .icon = 39 }, // pig farm
+	{ .type = 60, .sprite = 136, .icon = 42 }, // barracks
+	{ .type = 61, .sprite = 137, .icon = 43 },
+	{ .type = 64, .sprite = 140, .icon = 60 }, // scout tower
+	{ .type = 65, .sprite = 141, .icon = 61 },
+	{ .type = 72, .sprite = 150, .icon = 48 }, // shipyard
+	{ .type = 73, .sprite = 151, .icon = 49 },
+	{ .type = 74, .sprite = 142, .icon = 40 }, // town hall
+	{ .type = 75, .sprite = 143, .icon = 41 }, // great hall
+	{ .type = 76, .sprite = 144, .icon = 44 }, // lumber mill
+	{ .type = 77, .sprite = 145, .icon = 45 },
+	{ .type = 84, .sprite = 154, .icon = 50 }, // oil refinery
+	{ .type = 85, .sprite = 155, .icon = 51 },
+	{ .type = 86, .sprite = 156, .icon = 54 }, // oil platform
+	{ .type = 87, .sprite = 157, .icon = 55 },
+	{ .type = 57, .sprite = 66, .icon = 115 }, // critter, its look depends on the tileset
+	{ .type = 4, .sprite = 49, .icon = 16 }, // ballista
+	{ .type = 5, .sprite = 50, .icon = 17 }, // catapult
+	{ .type = 6, .sprite = 51, .icon = 8 }, // knight
+	{ .type = 7, .sprite = 52, .icon = 9 }, // ogre
+	{ .type = 10, .sprite = 55, .icon = 14 }, // mage
+	{ .type = 11, .sprite = 58, .icon = 15 }, // death knight
+	{ .type = 12, .sprite = 51, .icon = 10 }, // paladin
+	{ .type = 13, .sprite = 52, .icon = 11 }, // ogre-mage
+	{ .type = 18, .sprite = 53, .icon = 6 }, // ranger
+	{ .type = 19, .sprite = 54, .icon = 7 }, // berserker
+	{ .type = 28, .sprite = 39, .icon = 20 }, // transport
+	{ .type = 29, .sprite = 40, .icon = 21 },
+	{ .type = 32, .sprite = 41, .icon = 24 }, // battleship
+	{ .type = 33, .sprite = 42, .icon = 25 }, // juggernaught
+	{ .type = 38, .sprite = 43, .icon = 26 }, // submarine
+	{ .type = 39, .sprite = 44, .icon = 27 }, // giant turtle
+	{ .type = 40, .sprite = 38, .icon = 28 }, // flying machine
+	{ .type = 41, .sprite = 33, .icon = 29 }, // zeppelin
+	{ .type = 42, .sprite = 35, .icon = 30 }, // gryphon
+	{ .type = 43, .sprite = 36, .icon = 31 }, // dragon
+	{ .type = 56, .sprite = 70, .icon = 37 }, // daemon
+	{ .type = 62, .sprite = 138, .icon = 62 }, // church
+	{ .type = 63, .sprite = 139, .icon = 63 }, // altar of storms
+	{ .type = 66, .sprite = 146, .icon = 56 }, // stables
+	{ .type = 67, .sprite = 147, .icon = 57 }, // ogre mound
+	{ .type = 68, .sprite = 132, .icon = 58 }, // inventor
+	{ .type = 69, .sprite = 133, .icon = 59 }, // alchemist
+	{ .type = 70, .sprite = 130, .icon = 72 }, // gryphon aviary
+	{ .type = 71, .sprite = 131, .icon = 73 }, // dragon roost
+	{ .type = 78, .sprite = 152, .icon = 52 }, // foundry
+	{ .type = 79, .sprite = 153, .icon = 53 },
+	{ .type = 80, .sprite = 160, .icon = 64 }, // mage tower
+	{ .type = 81, .sprite = 161, .icon = 65 }, // temple of the damned
+	{ .type = 82, .sprite = 148, .icon = 46 }, // blacksmith
+	{ .type = 83, .sprite = 149, .icon = 47 },
+	{ .type = 88, .sprite = 158, .icon = 66 }, // keep
+	{ .type = 89, .sprite = 159, .icon = 67 }, // stronghold
+	{ .type = 90, .sprite = 128, .icon = 68 }, // castle
+	{ .type = 91, .sprite = 129, .icon = 69 }, // fortress
+	{ .type = 96, .sprite = 169, .icon = 75 }, // guard towers
+	{ .type = 97, .sprite = 170, .icon = 77 },
+	{ .type = 98, .sprite = 171, .icon = 76 }, // cannon towers
+	{ .type = 99, .sprite = 172, .icon = 78 },
+	{ .type = 101, .sprite = 167, .icon = 80 }, // dark portal
+	{ .type = 92, .sprite = 162, .icon = 74 }, // gold mine
+	{ .type = 93, .sprite = 118, .icon = 79 }, // oil patch
+	{ .type = 100, .sprite = 166, .icon = 81 }, // circle of power
+};
+
+static bool is_naval(const int type) { return (type >= 26 && type <= 33) || type == 38 || type == 39; }
+static bool is_flyer(const int type) { return (type >= 40 && type <= 43) || type == UNIT_DAEMON; }
+static bool is_siege(const int type) { return type == 4 || type == 5; } // ballista and catapult
+// ships, flying units and catapults move on a grid of 2x2 tiles, the daemon walks like everybody else
+static bool on_grid(const int type) { return is_naval(type) || is_siege(type) || (is_flyer(type) && type != UNIT_DAEMON); }
+
+// The statistics have the layout of the UDTA chunk of the maps (without its first word). A map either uses the
+// default values or brings its own ones.
+static void load_unit_data(const blob_t chunk) {
+	blob_t d = res(ARC_MAIN, RES_UNIT_DATA);
+	if (chunk.size > 2 && !rd16(chunk, 0)) d = (blob_t){ chunk.data + 2, chunk.size - 2 };
+	if (d.size < 5694) fail("The unit data is damaged");
+	for (int i = 0; i < 2; i++) {
+		state.game.wall_hp[i] = SDL_clamp((int)rd16(d, 1676 + (size_t)(UNIT_WALL + i) * 2), 1, 255);
+		state.game.wall_armor[i] = (int)rd8(d, 3656 + UNIT_WALL + (size_t)i);
+	}
+	for (int i = 0; i < (int)SDL_arraysize(INFO); i++) {
+		info_t *u = &INFO[i];
+		const size_t t = u->type;
+		u->sight = (int)rd32(d, 1236 + t * 4);
+		u->hp = (int)rd16(d, 1676 + t * 2);
+		u->time = (int)rd8(d, 2006 + t);
+		u->gold = (int)rd8(d, 2116 + t) * 10;
+		u->lumber = (int)rd8(d, 2226 + t) * 10;
+		u->oil = (int)rd8(d, 2336 + t) * 10;
+		u->box = SDL_clamp(((int)rd16(d, 2886 + t * 4) + 1) / TILE, 1, 4);
+		u->size = SDL_clamp((int)rd16(d, 2446 + t * 4), 1, 4);
+		if (on_grid(u->type)) u->size = 2; // the data counts in cells of the grid for them
+		u->range = (int)rd8(d, 3326 + t);
+		u->react_computer = (int)rd8(d, 3436 + t);
+		u->react_human = (int)rd8(d, 3546 + t);
+		u->armor = (int)rd8(d, 3656 + t);
+		u->basic = (int)rd8(d, 3986 + t);
+		u->pierce = (int)rd8(d, 4096 + t);
+		u->arms = rd8(d, 4206 + t) != 0;
+		u->plates = rd8(d, 4316 + t) != 0;
+	}
+}
+
+// the upgrades have the layout of the UGRD chunk, which works in the same way
+static void load_upgrade_data(const blob_t chunk) {
+	blob_t d = res(ARC_MAIN, RES_UPGRADE_DATA);
+	if (chunk.size >= UPGRADE_SIZE + 2 && !rd16(chunk, 0)) d = (blob_t){ chunk.data + 2, chunk.size - 2 };
+	if (d.size < UPGRADE_SIZE) return; // no upgrades
+	for (int i = 0; i < UPGRADES; i++) {
+		const size_t k = (size_t)i * 2;
+		RESEARCH[i] = (info_t){ .time = (int)rd8(d, (size_t)i), .gold = (int)rd16(d, 52 + k), .lumber = (int)rd16(d, 156 + k), .oil = (int)rd16(d, 260 + k), .icon = (uint16_t)rd16(d, 364 + k) };
+		RESEARCH_BIT[i] = rd32(d, 572 + 2 * k);
+	}
+}
+
+// random numbers of the simulation, sounds use the global ones of SDL
+static int sim_rand(const int n) { return SDL_rand_r(&state.game.seed, n); }
+
+static bool is_human(const int owner) { return state.net.active ? owner < NET_PLAYERS && (state.net.humans >> owner & 1) : owner == state.game.player; }
+static int side_of(const int owner) {
+	if (state.game.computer[owner & 15].active) return state.game.computer[owner & 15].side;
+	return state.net.active && owner < NET_PLAYERS ? state.net.side[owner] : state.game.race;
+}
+
+// has a human player explored this place
+static bool knows(const int owner, const int at) { return state.net.active ? state.game.seen[at] >> owner & 1 : state.game.explored[at]; }
+
+static const info_t *info(const int type) {
+	for (int i = 0; i < (int)SDL_arraysize(INFO); i++) if (INFO[i].type == type) return &INFO[i];
+	return nullptr;
+}
+
+static bool is_building(const int type) { return type >= 58; }
+static bool is_transport(const int type) { return type == UNIT_TRANSPORT || type == UNIT_TRANSPORT + 1; }
+static bool is_tower(const int type) { return type >= 96 && type <= 99; }
+static bool is_tanker(const int type) { return type == UNIT_TANKER || type == UNIT_TANKER + 1; }
+static bool is_shipyard(const int type) { return type == UNIT_SHIPYARD || type == UNIT_SHIPYARD + 1; }
+static bool is_refinery(const int type) { return type == UNIT_REFINERY || type == UNIT_REFINERY + 1; }
+static bool is_platform(const int type) { return type == UNIT_PLATFORM || type == UNIT_PLATFORM + 1; }
+static bool is_shore(const int type) { return type == UNIT_SHIPYARD || type == UNIT_SHIPYARD + 1 || type == UNIT_REFINERY || type == UNIT_REFINERY + 1 || (type & ~1) == UNIT_FOUNDRY; }
+static bool is_inert(const int type) { return type == UNIT_MINE || type == UNIT_PATCH || type == UNIT_CIRCLE || type == UNIT_PORTAL; }
+static bool is_worker(const int type) { return type == UNIT_PEASANT || type == UNIT_PEON; }
+static bool is_hall(const int type) { return type == 74 || type == 75 || (type >= 88 && type <= 91); } // keeps and castles too
+static bool is_mill(const int type) { return type == 76 || type == 77; }
+static const info_t *unit_info(const unit_t *u) { return info(u->type); }
+static bool is_archer(const int type) { return type == 8 || type == 9 || type == 18 || type == 19 || type == 52 || type == UNIT_ZULJIN; }
+
+// The upgrades in the order of the data. Those of one kind follow each other: two steps for humans, then two for orcs.
+enum { UP_SWORDS = 0, UP_ARROWS = 4, UP_SHIELDS = 8, UP_CANNONS = 12, UP_HULLS = 16, UP_SIEGE = 20,
+	UP_RANGERS = 24, UP_LONGBOW, UP_SCOUTING, UP_MARKSMEN, UP_BERSERKERS, UP_LIGHT_AXES, UP_ORC_SCOUTING, UP_REGENERATION, UP_OGRE_MAGES, UP_PALADINS };
+
+static bool has_upgrade(const int owner, const int id) { return state.game.researched[owner & 15] >> id & 1; }
+// how many steps of a kind are finished, nobody has those of both races
+static int steps_of(const int owner, const int kind) {
+	int n = 0;
+	for (int i = 0; i < 4; i++) n += has_upgrade(owner, kind + i);
+	return n;
+}
+
+// an upgrade of rangers (id) or berserkers (id + 4)
+static bool elite_upgrade(const unit_t *u, const int id) { return (u->type == 18 || u->type == 19) && has_upgrade(u->owner, id + (u->type == 19 ? 4 : 0)); }
+
+static int weapon_kind(const int type) { return is_naval(type) ? UP_CANNONS : is_siege(type) ? UP_SIEGE : is_archer(type) ? UP_ARROWS : UP_SWORDS; }
+static int weapon_steps(const unit_t *u) { return unit_info(u)->arms ? steps_of(u->owner, weapon_kind(u->type)) : 0; }
+static int armor_steps(const unit_t *u) { return unit_info(u)->plates ? steps_of(u->owner, is_naval(u->type) ? UP_HULLS : UP_SHIELDS) : 0; }
+
+// what the upgrades add to the values of a unit
+static int extra_damage(const unit_t *u) {
+	const int kind = weapon_kind(u->type), step = kind == UP_CANNONS ? 5 : kind == UP_SIEGE ? 15 : kind == UP_ARROWS ? 1 : 2;
+	return weapon_steps(u) * step + (u->type == 18 && has_upgrade(u->owner, UP_MARKSMEN) ? 3 : 0);
+}
+static int extra_armor(const unit_t *u) { return armor_steps(u) * (is_naval(u->type) ? 5 : 2); }
+static int extra_range(const unit_t *u) { return elite_upgrade(u, UP_LONGBOW); }
+static int extra_sight(const unit_t *u) { return elite_upgrade(u, UP_SCOUTING) ? 3 : 0; }
+static int range_of(const unit_t *u) { return unit_info(u)->range + extra_range(u); }
+static int sight_of(const unit_t *u) { return unit_info(u)->sight + extra_sight(u); }
+
+// every upgrade which helps a unit raises its level
+static int level_of(const unit_t *u) {
+	const bool elite = u->type == 18 || u->type == 19 || u->type == 12 || u->type == 13;
+	return 1 + elite + weapon_steps(u) + armor_steps(u) + elite_upgrade(u, UP_LONGBOW) + elite_upgrade(u, UP_SCOUTING) + elite_upgrade(u, UP_MARKSMEN);
+}
+
+// archers, axethrowers, knights and ogres are replaced by better units
+static int promoted(const int owner, const int type) {
+	switch (type) {
+		case 6: return has_upgrade(owner, UP_PALADINS) ? 12 : type;
+		case 7: return has_upgrade(owner, UP_OGRE_MAGES) ? 13 : type;
+		case 8: return has_upgrade(owner, UP_RANGERS) ? 18 : type;
+		case 9: return has_upgrade(owner, UP_BERSERKERS) ? 19 : type;
+		default: return type;
+	}
+}
+static int plain_type(const int type) { return type == 12 || type == 13 ? type - 6 : type == 18 || type == 19 ? type - 10 : type; }
+
+// The game ticks which the original needs for the time value of the unit data: a construction site advances with
+// every tick and needs 12 ticks per time unit and 12 more. Training counts two steps per time unit, but buildings
+// only act with every fifth tick (the rate of their idle animation script).
+static int build_ticks(const info_t *what) { return 12 * (what->time + 1); }
+static int train_ticks(const info_t *what) { return 10 * what->time; }
+
+// find a chunk of a map file
+static blob_t pud_chunk(const blob_t f, const char *name) {
+	for (size_t p = 0; p + 8 <= f.size;) {
+		const size_t size = rd32(f, p + 4);
+		if (size > f.size - p - 8) break;
+		if (!memcmp(f.data + p, name, 4)) return (blob_t){ f.data + p + 8, size };
+		p += 8 + size;
+	}
+	return (blob_t){};
+}
+
+// keep the camera inside of the map
+static void move_camera(const int x, const int y) {
+	const int w = state.game.width * TILE - VIEW_W, h = state.game.height * TILE - VIEW_H;
+	state.game.cam_x = clampi(x, 0, w > 0 ? w : 0);
+	state.game.cam_y = clampi(y, 0, h > 0 ? h : 0);
+}
+
+// show a message in the status line
+static void message(const char *text) {
+	SDL_snprintf(state.game.message, sizeof(state.game.message), "%s", text);
+	state.game.message_ticks = TICK_RATE * 4;
+}
+
+
+//==[[ Map Routines ]]==================================================================================================
+
+static bool on_map(const int x, const int y) { return x >= 0 && y >= 0 && x < state.game.width && y < state.game.height; }
+
+// the tile numbers tell the kind of terrain, mixed tiles have a second digit
+static bool is_tree(const int x, const int y) {
+	if (!on_map(x, y)) return false;
+	const int tile = state.game.map[y * state.game.width + x];
+	return (tile >> 4) == 0x07 || (tile >> 8) == 0x07;
+}
+
+static bool is_ground(const int x, const int y) {
+	if (!on_map(x, y)) return false;
+	const int tile = state.game.map[y * state.game.width + x];
+	const int kind = tile >> 8 ? tile >> 8 : tile >> 4;
+	return tile >> 8 ? kind == 3 || kind == 5 || kind == 6 : kind >= 3 && kind <= 6;
+}
+
+static bool is_water(const int x, const int y) {
+	if (!on_map(x, y)) return false;
+	const int tile = state.game.map[y * state.game.width + x];
+	return tile >> 8 ? tile >> 8 == 1 : tile >> 4 == 1 || tile >> 4 == 2;
+}
+
+// The tileset has flags for each group of tiles behind its 16 big tiles: 0x01 land, 0x02 corner of the coast, 0x40 water,
+// 0x80 blocked and 0x10 for the sand, which carries no buildings.
+static bool is_solid(const int x, const int y) {
+	if (!is_ground(x, y)) return false;
+	const int tile = state.game.map[y * state.game.width + x];
+	return !(rd16(res(ARC_MAIN, state.game.tiles + 3), (size_t)(tile >> 4) * 42 + 40) & 0x10);
+}
+
+static bool is_coast_edge(const int x, const int y) { return on_map(x, y) && state.game.map[y * state.game.width + x] >> 8 == 2; }
+
+// mark the tiles of a unit as used or free
+static void occupy(const int i, const bool on) {
+	const unit_t *u = &state.game.unit[i];
+	const int size = unit_info(u)->size;
+	if (u->type == UNIT_CIRCLE || is_flyer(u->type)) return; // units walk onto it or below them
+	for (int y = u->y; y < u->y + size; y++) for (int x = u->x; x < u->x + size; x++) {
+		if (!on_map(x, y)) continue;
+		uint16_t *o = &state.game.occupied[y * state.game.width + x];
+		if (on) *o = (uint16_t)(i + 1);
+		else if (*o == i + 1) *o = 0; // somebody else may stand above a corpse
+	}
+}
+
+static bool is_free(const int x, const int y) { return is_ground(x, y) && !state.game.occupied[y * state.game.width + x]; }
+// ships move on water, everything else on land
+static bool is_open(const bool naval, const int x, const int y) { return (naval ? is_water(x, y) : is_ground(x, y)) && !state.game.occupied[y * state.game.width + x]; }
+
+// distance of a square of tiles to another one
+static int square_distance(const int x, const int y, const int side, const int left, const int top, const int size) {
+	const int dx = SDL_max(SDL_max(left - (x + side - 1), x - (left + size - 1)), 0);
+	const int dy = SDL_max(SDL_max(top - (y + side - 1), y - (top + size - 1)), 0);
+	return SDL_max(dx, dy);
+}
+
+static int unit_distance(const unit_t *u, const int left, const int top, const int size) {
+	return square_distance(u->x, u->y, unit_info(u)->size, left, top, size);
+}
+
+// ships cannot come as close to buildings and resources as units on land, their grid may be in the way
+static int reach(const unit_t *u) { return on_grid(u->type) ? 2 : 1; }
+
+// can a unit of this kind be at this position
+static bool can_stand(const int type, const int x, const int y) {
+	if (!on_grid(type)) return is_flyer(type) ? on_map(x, y) : is_open(false, x, y);
+	if (!on_map(x, y) || !on_map(x + 1, y + 1)) return false;
+	if (is_flyer(type)) return true; // they fly past each other
+	const bool naval = is_naval(type);
+	return is_open(naval, x, y) && is_open(naval, x + 1, y) && is_open(naval, x, y + 1) && is_open(naval, x + 1, y + 1);
+}
+
+static const int DIR_X[8] = { 0, 1, 1, 1, 0, -1, -1, -1 }, DIR_Y[8] = { -1, -1, 0, 1, 1, 1, 0, -1 };
+
+// find the first step towards a position which is near enough to the goal, or as near as possible
+static int find_step(const unit_t *u, const int left, const int top, const int size, const int range) {
+	static uint16_t queue[MAP_MAX * MAP_MAX];
+	static uint8_t first[MAP_MAX * MAP_MAX];
+	const int w = state.game.width, side = unit_info(u)->size, stride = on_grid(u->type) ? 2 : 1;
+	memset(first, 0, (size_t)(w * state.game.height));
+	int head = 0, tail = 0, best = -1, best_distance = unit_distance(u, left, top, size) * 1000;
+	queue[tail++] = (uint16_t)(u->y * w + u->x);
+	first[u->y * w + u->x] = 255;
+	while (head < tail) {
+		const int c = queue[head++], x = c % w, y = c / w;
+		if (c != u->y * w + u->x) {
+			const int d = square_distance(x, y, side, left, top, size);
+			if (d <= range) return first[c] - 1;
+			if (d * 1000 + abs(x - left) + abs(y - top) < best_distance) { best_distance = d * 1000 + abs(x - left) + abs(y - top); best = c; }
+		}
+		for (int k = 0; k < 8; k++) {
+			const int d = (k & 3) * 2 + (k > 3), nx = x + DIR_X[d] * stride, ny = y + DIR_Y[d] * stride, n = ny * w + nx; // straight lines first
+			if (!on_map(nx, ny) || first[n] || !can_stand(u->type, nx, ny)) continue;
+			first[n] = first[c] == 255 ? (uint8_t)(d + 1) : first[c];
+			queue[tail++] = (uint16_t)n;
+		}
+	}
+	return best < 0 ? -1 : first[best] - 1;
+}
+
+
+// every tile of the map has a big tile (megatile) of the tileset
+static int tile_mega(const int tile) {
+	return (int)rd16(res(ARC_MAIN, state.game.tiles + 3), (size_t)(tile >> 4) * 42 + (size_t)(tile & 15) * 2);
+}
+
+// return the pixels of a megatile, 8x8 small tiles make a big one
+// side of the wall on a tile: 1 for humans, 2 for orcs, 0 if there is none
+static int wall_at(const int x, const int y) {
+	if (!on_map(x, y)) return 0;
+	const int tile = state.game.map[y * state.game.width + x], kind = tile >> 8 ? tile >> 8 : tile >> 4;
+	if (tile >> 8) return kind == 8 ? 1 : kind == 9 ? 2 : 0;
+	return kind == 9 || kind == 11 ? 1 : kind == 10 || kind == 12 ? 2 : 0;
+}
+
+static uint8_t mega_pixel(const size_t index, const int x, const int y) {
+	const blob_t mega = res(ARC_MAIN, state.game.tiles + 1), mini = res(ARC_MAIN, state.game.tiles + 2);
+	const uint32_t part = rd16(mega, index * 32 + (size_t)((y / 8) * 4 + x / 8) * 2);
+	const int u = part & 2 ? 7 - x % 8 : x % 8, v = part & 1 ? 7 - y % 8 : y % 8;
+	return (uint8_t)rd8(mini, (size_t)(part >> 2) * 64 + (size_t)(v * 8 + u));
+}
+
+static void mega_pixels(const size_t index, uint8_t *pixels) {
+	for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) pixels[y * TILE + x] = mega_pixel(index, x, y);
+}
+
+
+//==[[ Unit Routines ]]=================================================================================================
+
+// every unit type has a table with the scripts of its animations
+static uint16_t script_start(const int type, const int anim) {
+	const blob_t b = res(ARC_MAIN, ids->scripts);
+	return (uint16_t)rd16(b, rd16(b, (size_t)type * 2) + (size_t)anim * 2);
+}
+
+static void set_anim(unit_t *u, const int anim) {
+	if (u->anim == anim) return;
+	u->anim = (uint8_t)anim; u->pc = script_start(u->type, anim); u->sleep = 0;
+}
+
+// The buildings have an own look for every tileset. The table of the units names those of the winter, which is
+// the only one of the shareware.
+static int unit_sprite(const info_t *type) {
+	const int era = state.game.era;
+	if (type->type == UNIT_PATCH) return era == 2 ? RES_PATCH_WASTELAND : RES_PATCH;
+	if (type->type == UNIT_CIRCLE) return RES_CIRCLE;
+	if (type->type == UNIT_CRITTER) return era == 0 ? RES_SHEEP : era == 2 ? RES_PIG : type->sprite;
+	if (!ids->full || type->type < 58 || era == 1) return type->sprite;
+	static const struct { uint8_t type; uint8_t sprite; } wasteland[] = { { 58, 173 }, { 59, 174 }, { 76, 175 }, { 77, 176 }, { 86, 177 }, { 87, 178 }, { UNIT_MINE, 179 } };
+	if (era == 2) for (int i = 0; i < (int)SDL_arraysize(wasteland); i++) if (wasteland[i].type == type->type) return wasteland[i].sprite;
+	if (type->type == UNIT_PORTAL) return type->sprite;
+	const int back = type->type >= 96 ? 89 : type->type == 80 || type->type == 81 ? 76 : type->type == UNIT_MINE ? 43 : 42;
+	return type->sprite - back; // forest
+}
+
+static int add_unit(const int type, const int owner, const int x, const int y) {
+	auto g = &state.game;
+	int i = 0;
+	while (i < g->units && g->unit[i].used) i++;
+	if (i >= UNITS_MAX || !info(type)) return -1;
+	if (i == g->units) g->units++;
+	int px = x, py = y;
+	if (on_grid(type)) {
+		px &= ~1; py &= ~1;
+		// a catapult of a map may stand where its cell of the grid is not free
+		static const int8_t around[][2] = { { 0, 0 }, { 2, 0 }, { 0, 2 }, { 2, 2 }, { -2, 0 }, { 0, -2 }, { -2, -2 }, { 2, -2 }, { -2, 2 } };
+		if (is_siege(type)) for (int k = 0; k < (int)SDL_arraysize(around); k++) {
+			if (!can_stand(type, px + around[k][0], py + around[k][1])) continue;
+			px += around[k][0]; py += around[k][1];
+			break;
+		}
+	}
+	g->unit[i] = (unit_t){ .used = true, .type = (uint8_t)type, .owner = (uint8_t)owner, .color = (uint8_t)owner, .x = (int16_t)px, .y = (int16_t)py, .hp = info(type)->hp, .dir = 4, .target = -1, .mine = -1 };
+	if (type < 58) set_anim(&g->unit[i], ANIM_STILL); // only units are animated
+	occupy(i, true);
+	return i;
+}
+
+static void set_order(unit_t *u, const int order, const int x, const int y, const int target) {
+	u->order = (uint8_t)order; u->tx = (int16_t)x; u->ty = (int16_t)y; u->target = (int16_t)target; u->timer = 0; u->wait = 0;
+}
+
+static void remove_unit(const int i) {
+	auto g = &state.game;
+	for (int k = 0; k < g->units; k++) { // the passengers go down with their transport
+		if (g->unit[k].used && g->unit[k].order == ORDER_ABOARD && g->unit[k].target == i) g->unit[k].used = false;
+	}
+	if (!g->unit[i].hidden) occupy(i, false);
+	g->unit[i].used = false;
+	for (int k = 0; k < g->units; k++) {
+		if (g->unit[k].target == i) g->unit[k].target = -1;
+		if (g->unit[k].mine == i) g->unit[k].mine = -1;
+	}
+	for (int k = 0; k < g->selected; k++) {
+		if (g->select[k] != i) continue;
+		memmove(&g->select[k], &g->select[k + 1], (size_t)(g->selected - k - 1) * sizeof(g->select[0]));
+		g->selected--; k--;
+	}
+}
+
+// find a free place for a unit around a building
+static bool find_exit(const unit_t *b, const int type, int *x, int *y) {
+	const bool grid = on_grid(type);
+	const int size = unit_info(b)->size, side = grid ? 2 : 1;
+	for (int r = 1; r < (is_siege(type) ? 10 : 6); r++) { // catapults need more space
+		for (int v = b->y + size - 1 + r; v >= b->y - r - side + 1; v--) for (int u = b->x - r - side + 1; u < b->x + size + r; u++) {
+			if (grid && (u | v) & 1) continue;
+			if (square_distance(u, v, side, b->x, b->y, size) == r && can_stand(type, u, v)) { *x = u; *y = v; return true; }
+		}
+	}
+	return false;
+}
+
+static int cargo(const int transport) {
+	int n = 0;
+	for (int i = 0; i < state.game.units; i++) n += state.game.unit[i].used && state.game.unit[i].order == ORDER_ABOARD && state.game.unit[i].target == transport;
+	return n;
+}
+
+// put all passengers onto the land next to the transport
+static void unload(const int transport) {
+	const unit_t *t = &state.game.unit[transport];
+	for (int i = 0; i < state.game.units; i++) {
+		unit_t *u = &state.game.unit[i];
+		if (!u->used || u->order != ORDER_ABOARD || u->target != transport) continue;
+		int x, y;
+		if (!find_exit(t, u->type, &x, &y) || square_distance(x, y, unit_info(u)->size, t->x, t->y, unit_info(t)->size) > SHORE_REACH) return; // no coast
+		u->x = (int16_t)x; u->y = (int16_t)y; u->ox = u->oy = 0; u->hidden = false;
+		set_order(u, ORDER_STOP, 0, 0, -1);
+		occupy(i, true);
+	}
+}
+
+// hidden units are inside of a building or a mine
+static void hide(const int i) {
+	auto g = &state.game;
+	occupy(i, false);
+	g->unit[i].hidden = true;
+	for (int k = 0; k < g->selected; k++) { // they are not selected anymore
+		if (g->select[k] != i) continue;
+		memmove(&g->select[k], &g->select[k + 1], (size_t)(g->selected - k - 1) * sizeof(g->select[0]));
+		g->selected--; k--;
+	}
+}
+
+static void unhide(const int i, const unit_t *from) {
+	unit_t *u = &state.game.unit[i];
+	int x = u->x, y = u->y;
+	find_exit(from, u->type, &x, &y);
+	u->x = (int16_t)x; u->y = (int16_t)y; u->ox = u->oy = 0; u->hidden = false;
+	occupy(i, true);
+}
+
+// count the food of a side
+static int food_supply(const int owner) {
+	int n = 0;
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u->used && u->owner == owner && !u->built && !u->dying) n += u->type == 58 || u->type == 59 ? 4 : is_hall(u->type);
+	}
+	return n;
+}
+
+static int food_used(const int owner) {
+	int n = 0;
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u->used && u->owner == owner && !u->dying) n += !is_building(u->type) + (u->train && !is_building(u->train - 1));
+	}
+	return n;
+}
+
+// check if the player has enough resources and tell him what is missing
+static bool can_pay(const int owner, const info_t *what) {
+	const bool me = owner == state.game.player;
+	if (state.game.gold[owner] < what->gold) { if (me) message(localized(STR_UNITS, 387, "Not enough gold... mine more gold.")); return false; }
+	if (state.game.lumber[owner] < what->lumber) { if (me) message(localized(STR_UNITS, 388, "Not enough lumber... chop more wood.")); return false; }
+	if (state.game.oil[owner] < what->oil) { if (me) message(localized(STR_UNITS, 389, "Not enough oil... drill for more oil.")); return false; }
+	return true;
+}
+
+static void pay(const int owner, const info_t *what, const int sign) {
+	state.game.gold[owner] -= what->gold * sign;
+	state.game.lumber[owner] -= what->lumber * sign;
+	state.game.oil[owner] -= what->oil * sign;
+}
+
+// the oil patch on a tile or -1
+static int patch_at(const int x, const int y) {
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u->used && u->type == UNIT_PATCH && x >= u->x && x < u->x + 3 && y >= u->y && y < u->y + 3) return i;
+	}
+	return -1;
+}
+
+// platforms are placed on the patch below the mouse
+static void place_position(const int type, int *x, int *y) {
+	const int patch = is_platform(type) ? patch_at(*x, *y) : -1;
+	if (patch >= 0) { *x = state.game.unit[patch].x; *y = state.game.unit[patch].y; }
+}
+
+// the oil patch shows up again when a platform is gone
+static void remove_building(const int i) {
+	const unit_t b = state.game.unit[i];
+	remove_unit(i);
+	if (!is_platform(b.type) || b.value <= 0) return;
+	const int patch = add_unit(UNIT_PATCH, NEUTRAL, b.x, b.y);
+	if (patch >= 0) state.game.unit[patch].value = b.value;
+}
+
+// may a single tile carry a part of a building
+static bool fits_tile(const int type, const int x, const int y, const int builder, const int patch) {
+	const int owner = state.game.unit[builder].owner; // the computer knows the whole map
+	if (!on_map(x, y) || (is_human(owner) && !knows(owner, y * state.game.width + x))) return false;
+	if (is_shore(type)) { // half in the water, but never on sand or grass
+		if (!is_water(x, y) && !is_coast_edge(x, y)) return false;
+	} else if (!(is_platform(type) ? is_water(x, y) : is_solid(x, y))) return false;
+	const int o = state.game.occupied[y * state.game.width + x];
+	return !o || o - 1 == builder || o - 1 == patch;
+}
+
+// check if a building fits at a place, the builder does not count
+static bool can_build(const int type, const int x, const int y, const int builder) {
+	const int size = info(type)->size;
+	const int patch = is_platform(type) ? patch_at(x, y) : -1;
+	const bool shore = is_shore(type);
+	if (is_platform(type) && (patch < 0 || state.game.unit[patch].x != x || state.game.unit[patch].y != y)) return false;
+	bool wet = false, dry = false;
+	for (int v = y; v < y + size; v++) for (int u = x; u < x + size; u++) {
+		if (!fits_tile(type, u, v, builder, patch)) return false;
+		wet |= is_water(u, v); dry |= is_coast_edge(u, v);
+	}
+	if (shore && !(wet && dry)) return false;
+	// a hall needs some space to the mine
+	if (is_hall(type)) for (int i = 0; i < state.game.units; i++) {
+		const unit_t *m = &state.game.unit[i];
+		if (m->used && m->type == UNIT_MINE && x < m->x + 6 && m->x < x + 7 && y < m->y + 6 && m->y < y + 7) return false;
+	}
+	return true;
+}
+
+static void train_unit(const int i, int type) {
+	unit_t *b = &state.game.unit[i];
+	if (b->built || b->train || b->research) return;
+	type = promoted(b->owner, type);
+	if (food_used(b->owner) >= food_supply(b->owner)) { if (b->owner == state.game.player) message(localized(STR_UNITS, 386, "Not enough food... build more farms.")); return; }
+	if (!can_pay(b->owner, info(type))) return;
+	pay(b->owner, info(type), 1);
+	b->train = (uint8_t)(type + 1); b->timer = 0;
+}
+
+// a building becomes a stronger one, this works like training
+static void upgrade_building(const int i, const int type) {
+	unit_t *b = &state.game.unit[i];
+	if (b->built || b->train || b->research || !can_pay(b->owner, info(type))) return;
+	pay(b->owner, info(type), 1);
+	b->train = (uint8_t)(type + 1); b->timer = 0;
+}
+
+static bool has_building(int owner, int type);
+
+// Where the upgrades are researched. Each entry has the building, the button, the upgrades of humans and orcs, the
+// number of steps which follow each other and the labels.
+typedef struct research_t {
+	uint8_t house, slot, id[2], steps;
+	uint16_t label[2];
+} research_t;
+
+static const research_t RESEARCHES[] = {
+	{ 82, 0, { UP_SWORDS, UP_SWORDS + 2 }, 2, { 277, 278 } },
+	{ 82, 1, { UP_SHIELDS, UP_SHIELDS + 2 }, 2, { 281, 282 } },
+	{ 82, 2, { UP_SIEGE + 2, UP_SIEGE }, 2, { 295, 294 } }, // here the orcs come first
+	{ 76, 0, { UP_ARROWS, UP_ARROWS + 2 }, 2, { 280, 279 } },
+	{ 76, 3, { UP_RANGERS, UP_BERSERKERS }, 1, { 286, 290 } },
+	{ 76, 3, { UP_SCOUTING, UP_ORC_SCOUTING }, 1, { 288, 292 } },
+	{ 76, 4, { UP_LONGBOW, UP_LIGHT_AXES }, 1, { 287, 291 } },
+	{ 76, 5, { UP_MARKSMEN, UP_REGENERATION }, 1, { 289, 293 } },
+	{ 78, 0, { UP_CANNONS, UP_CANNONS + 2 }, 2, { 283, 283 } },
+	{ 78, 1, { UP_HULLS, UP_HULLS + 2 }, 2, { 284, 284 } },
+	{ 62, 0, { UP_PALADINS, UP_OGRE_MAGES }, 1, { 318, 319 } },
+};
+
+// the next step of an entry which a player can research, -1 if there is none
+static int next_upgrade(const int owner, const research_t *r) {
+	const auto g = &state.game;
+	int id = r->id[side_of(owner) & 1], left = r->steps;
+	while (left && has_upgrade(owner, id)) { id++; left--; }
+	if (!left || !RESEARCH[id].icon) return -1;
+	const uint32_t allowed = r->house == 62 ? g->spells_allowed[owner] : g->upgrades_allowed[owner];
+	if (!(allowed & RESEARCH_BIT[id])) return -1;
+	if (id == UP_RANGERS || id == UP_BERSERKERS) { if (!has_building(owner, 88) && !has_building(owner, 90)) return -1; } // a keep
+	else if (id > UP_RANGERS && id < UP_OGRE_MAGES && !has_upgrade(owner, id < UP_BERSERKERS ? UP_RANGERS : UP_BERSERKERS)) return -1;
+	for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner == owner && g->unit[i].research == id + 1) return -1; // in another building
+	return id;
+}
+
+static void start_research(const int i, const int id) {
+	unit_t *b = &state.game.unit[i];
+	if (b->built || b->train || b->research) return;
+	for (int k = 0; k < (int)SDL_arraysize(RESEARCHES); k++) {
+		if (RESEARCHES[k].house != (b->type & ~1) || next_upgrade(b->owner, &RESEARCHES[k]) != id) continue;
+		if (!can_pay(b->owner, &RESEARCH[id])) return;
+		pay(b->owner, &RESEARCH[id], 1);
+		b->research = (uint8_t)(id + 1); b->timer = 0;
+		return;
+	}
+}
+
+// the upgrade works at once for all units of the player
+static void finish_research(const int owner, const int id) {
+	auto g = &state.game;
+	g->researched[owner] |= 1ull << id;
+	for (int i = 0; i < g->units; i++) {
+		unit_t *u = &g->unit[i];
+		if (!u->used || u->dying || u->owner != owner) continue;
+		if (u->train) u->train = (uint8_t)(promoted(owner, u->train - 1) + 1);
+		const int type = promoted(owner, u->type);
+		if (type == u->type) continue;
+		u->hp += info(type)->hp - unit_info(u)->hp;
+		u->type = (uint8_t)type;
+		const int anim = u->anim;
+		u->anim = ANIM_NONE; set_anim(u, anim); // it has scripts of its own
+	}
+}
+
+// cancel the training or the construction of a building
+static void cancel_building(const int i) {
+	unit_t *b = &state.game.unit[i];
+	if (b->train) { pay(b->owner, info(b->train - 1), -1); b->train = 0; return; }
+	if (b->research) { pay(b->owner, &RESEARCH[b->research - 1], -1); b->research = 0; return; }
+	if (!b->built) return;
+	pay(b->owner, unit_info(b), -1);
+	for (int k = 0; k < state.game.units; k++) {
+		unit_t *u = &state.game.unit[k];
+		if (u->used && u->hidden && u->order == ORDER_BUILD && u->target == i) { unhide(k, b); set_order(u, ORDER_STOP, 0, 0, -1); }
+	}
+	remove_building(i);
+}
+
+
+//==[[ Sound Routines ]]================================================================================================
+
+// Entries of SFXDAT.SUD, the second entry of the archive lists their names. Speech exists for humans and orcs in
+// turns, some units have their own voice. Only the sounds of the full version are known.
+enum {
+	SFX_PLACE_ERROR = 2, SFX_PLACE = 3, SFX_CONSTRUCTION = 4,
+	SFX_WORK_DONE = 41, SFX_WORKER_DONE = 42, SFX_READY = 43, SFX_HELP = 45, SFX_DEATH = 49,
+	SFX_COLLAPSE = 52, SFX_CHOP = 56, SFX_SWORD = 60, SFX_ARROW = 66, SFX_FARM = 74, SFX_MINE = 76, SFX_AXE = 77,
+	SFX_WORKER_ATTACK = 81, SFX_LUMBER_MILL = 84, SFX_PEON_READY = 114,
+	SFX_CLICK = 432, SFX_ACT = 433, // MAINDAT, the sound of an act for humans and orcs
+};
+enum { SPEECH_SELECTED, SPEECH_ANNOYED, SPEECH_ORDER };
+
+typedef struct speech_t {
+	uint16_t first, count, step;
+} speech_t;
+
+static void play_wave(const int voice, const int archive, const int id) {
+	if (!ids->full || state.sound.mute || id >= state.data[archive].count) return;
+	const blob_t b = res(archive, id);
+	if (b.size < 44 || memcmp(b.data, "RIFF", 4)) return;
+	state.sound.last = id; state.sound.played++;
+	SDL_AudioStream *stream = state.audio.voices[voice];
+	SDL_AudioSpec spec;
+	uint8_t *data;
+	uint32_t length;
+	if (!stream || !SDL_LoadWAV_IO(SDL_IOFromConstMem(b.data, b.size), true, &spec, &data, &length)) return;
+	SDL_ClearAudioStream(stream);
+	if (SDL_SetAudioStreamFormat(stream, &spec, nullptr) && SDL_PutAudioStreamData(stream, data, (int)length)) SDL_FlushAudioStream(stream);
+	SDL_free(data);
+}
+
+// effects use any free voice and are dropped if all of them are busy
+static void play_sound(const int id) {
+	int voice = 1;
+	while (voice < VOICES - 1 && state.audio.voices[voice] && SDL_GetAudioStreamQueued(state.audio.voices[voice]) > 0) voice++;
+	play_wave(voice, ARC_SND, id);
+}
+
+// a unit never talks while another one is still speaking
+static void voice_over(const int id) {
+	if (!state.settings.speech) return;
+	if (state.audio.voices[0] && SDL_GetAudioStreamQueued(state.audio.voices[0]) > 0) return;
+	play_wave(0, ARC_SND, id);
+}
+
+// only things which can be seen on the screen make noise
+static bool is_heard(const int x, const int y) {
+	const int left = x * TILE - state.game.cam_x, top = y * TILE - state.game.cam_y;
+	return left > -TILE && top > -TILE && left < VIEW_W && top < VIEW_H && state.game.visible[y * state.game.width + x];
+}
+
+static int orc_voice(const int owner) { return owner == state.game.player ? state.game.race : !state.game.race; }
+
+static void speak(const unit_t *u, const int kind) {
+	if (kind == SPEECH_ORDER && !state.settings.feedback) return;
+	const int orc = u->type & 1; // the types of both races follow each other
+	speech_t line;
+	if (is_naval(u->type)) {
+		if (kind == SPEECH_ORDER && is_tanker(u->type)) line = (speech_t){ SFX_TANKER, 1, 1 };
+		else {
+			line = (speech_t[]){ { SFX_SHIP_SELECTED, 3, 2 }, { SFX_SHIP_ANNOYED, 3, 2 }, { SFX_SHIP_ORDER, 3, 2 } }[kind];
+			line.first = (uint16_t)(line.first + orc);
+		}
+	} else if (u->type == UNIT_PEASANT) line = (speech_t[]){ { 270, 4, 1 }, { 263, 7, 1 }, { 274, 4, 1 } }[kind];
+	else if (plain_type(u->type) == 8) line = (speech_t[]){ { 140, 4, 1 }, { 136, 3, 1 }, { 144, 4, 1 } }[kind];
+	else if (plain_type(u->type) == 9) line = (speech_t[]){ { 247, 3, 1 }, { 243, 3, 1 }, { 250, 3, 1 } }[kind];
+	else {
+		line = (speech_t[]){ { 5, 6, 2 }, { 17, 7, 2 }, { 32, 4, 2 } }[kind];
+		line.first = (uint16_t)(line.first + orc);
+	}
+	// angry units say their lines one after another
+	const int n = kind == SPEECH_ANNOYED ? (state.sound.clicks - 4) % line.count : SDL_rand(line.count);
+	voice_over(line.first + n * line.step);
+}
+
+// the sound of a selection, buildings make the noise of their work
+static void sound_selection(void) {
+	auto g = &state.game;
+	if (!g->selected) return;
+	const int i = g->select[0];
+	const unit_t *u = &g->unit[i];
+	state.sound.clicks = state.sound.unit == i + 1 ? state.sound.clicks + 1 : 1;
+	state.sound.unit = i + 1;
+	const bool noise = state.settings.building;
+	if (u->type == UNIT_MINE) { if (noise) play_sound(SFX_MINE); return; }
+	if (is_inert(u->type)) return;
+	if (u->owner != g->player) return;
+	if (is_building(u->type) && !noise) return;
+	if (u->built) play_sound(SFX_CONSTRUCTION);
+	else if (u->type == 58 || u->type == 59) play_sound(SFX_FARM + (u->type & 1));
+	else if (u->type == 76 || u->type == 77) play_sound(SFX_LUMBER_MILL);
+	else if (!is_building(u->type)) speak(u, state.sound.clicks > 3 ? SPEECH_ANNOYED : SPEECH_SELECTED);
+}
+
+static void sound_ready(const unit_t *u) {
+	if (u->owner != state.game.player) return;
+	if (is_naval(u->type)) { voice_over(SFX_SHIP_READY + (u->type & 1)); return; }
+	voice_over(u->type == UNIT_PEASANT ? 262 : u->type == UNIT_PEON ? SFX_PEON_READY : u->type == 8 ? 139 : u->type == 9 ? 246 : SFX_READY + (u->type & 1));
+}
+
+static void sound_work_done(void) { voice_over(state.game.race ? SFX_WORK_DONE : SFX_WORKER_DONE); }
+
+static void sound_hit(const unit_t *a) {
+	if (!is_heard(a->x, a->y)) return;
+	if (a->type == UNIT_DESTROYER || a->type == UNIT_DESTROYER + 1) play_sound(SFX_EXPLOSION);
+	else if (a->type == 8 || a->type == 18) play_sound(SFX_ARROW);
+	else if (a->type == 9 || a->type == 19) play_sound(SFX_AXE);
+	else if (is_worker(a->type)) play_sound(SFX_WORKER_ATTACK);
+	else play_sound(SFX_SWORD + SDL_rand(3));
+}
+
+// own units which are attacked from somewhere off the screen cry for help
+static void sound_help(const unit_t *a, const unit_t *t) {
+	if (is_heard(a->x, a->y) || t->owner != state.game.player || state.game.tick < state.sound.help) return;
+	state.sound.help = state.game.tick + TICK_RATE * 10;
+	voice_over(SFX_HELP + orc_voice(t->owner) + 2 * SDL_rand(2));
+}
+
+static void sound_death(const unit_t *t) {
+	if (!is_heard(t->x, t->y)) return;
+	play_sound(is_naval(t->type) ? SFX_SINK : is_building(t->type) ? SFX_COLLAPSE + SDL_rand(3) : SFX_DEATH + orc_voice(t->owner));
+}
+
+
+//==[[ Unit Behaviour ]]================================================================================================
+
+static bool are_enemies(const unit_t *a, const unit_t *b) {
+	if (state.game.rescue[a->owner & 15] || state.game.rescue[b->owner & 15]) return false;
+	if (!is_human(a->owner) && !is_human(b->owner)) return false; // all computer players fight together
+	return a->owner != b->owner && a->owner != NEUTRAL && b->owner != NEUTRAL;
+}
+
+// walk one tile towards the goal, false if there is no way
+static bool walk(const int i, const int x, const int y, const int size, const int range) {
+	unit_t *u = &state.game.unit[i];
+	const int d = find_step(u, x, y, size, range);
+	if (d < 0) return false;
+	occupy(i, false);
+	const int stride = on_grid(u->type) ? 2 : 1;
+	u->x = (int16_t)(u->x + DIR_X[d] * stride); u->y = (int16_t)(u->y + DIR_Y[d] * stride);
+	occupy(i, true);
+	u->dir = (uint8_t)d;
+	u->ox = (int16_t)(-DIR_X[d] * stride * TILE); u->oy = (int16_t)(-DIR_Y[d] * stride * TILE);
+	return true;
+}
+
+static void face(unit_t *u, const int x, const int y) {
+	const int far = unit_info(u)->size - 1;
+	const int dx = (x > u->x + far) - (x < u->x), dy = (y > u->y + far) - (y < u->y);
+	for (int d = 0; d < 8; d++) if (DIR_X[d] == dx && DIR_Y[d] == dy) u->dir = (uint8_t)d;
+}
+
+// only missiles reach flying units, only missiles and flyers reach ships from the land
+static bool can_attack(const unit_t *a, const unit_t *t) {
+	const info_t *type = unit_info(a);
+	if (!(type->basic + type->pierce)) return false;
+	if (is_flyer(t->type)) {
+		const int s = a->type;
+		return s == 8 || s == 9 || s == 18 || s == 19 || s == UNIT_ZULJIN || s == 10 || s == 11 || s == 30 || s == 31 || s == 96 || s == 97 || (is_flyer(s) && s >= UNIT_GRYPHON);
+	}
+	return !is_naval(t->type) || is_naval(a->type) || is_flyer(a->type) || type->range > 1;
+}
+
+// search the closest enemy which can be seen
+static int find_enemy(const unit_t *u, int radius) {
+	int best = -1;
+	if (!(unit_info(u)->basic + unit_info(u)->pierce)) return -1;
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *e = &state.game.unit[i];
+		if (!e->used || e->hidden || e->dying || !are_enemies(u, e)) continue;
+		if (!can_attack(u, e)) continue;
+		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
+		if (d <= radius) { radius = d - 1; best = i; }
+	}
+	return best;
+}
+
+static int find_depot(const unit_t *u, const int goods) {
+	int best = -1, range = INT32_MAX;
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *b = &state.game.unit[i];
+		if (!b->used || b->built || b->dying || b->owner != u->owner || !(goods == CARRY_OIL ? is_shipyard(b->type) || is_refinery(b->type) : is_hall(b->type) || (goods == CARRY_LUMBER && is_mill(b->type)))) continue;
+		const int d = unit_distance(u, b->x, b->y, unit_info(b)->size);
+		if (d < range) { range = d; best = i; }
+	}
+	return best;
+}
+
+// search the next tree which can be reached
+static bool find_tree(const unit_t *u, int *x, int *y) {
+	for (int r = 1; r < 10; r++) {
+		for (int v = *y - r; v <= *y + r; v++) for (int w = *x - r; w <= *x + r; w++) {
+			if (!is_tree(w, v)) continue;
+			for (int d = 0; d < 8; d++) {
+				const int nx = w + DIR_X[d], ny = v + DIR_Y[d];
+				if (is_free(nx, ny) || (nx == u->x && ny == u->y)) { *x = w; *y = v; return true; }
+			}
+		}
+	}
+	return false;
+}
+
+// sprite of the missile of a unit or 0 for hand to hand fighters
+static int missile_sprite(const int type) {
+	if (type == UNIT_DESTROYER || type == UNIT_DESTROYER + 1) return ids->ball;
+	switch (type) { // the sprites around the arrow have the same order in both versions
+		case 4: return ids->arrow - 1; // bolt
+		case 5: return ids->arrow + 11; // rock
+		case 10: return ids->arrow - 15; // lightning
+		case 11: return ids->arrow - 5;
+		case 32: case 33: case 98: case 99: return ids->ball;
+		case 38: case 39: return ids->arrow + 2; // torpedo
+		case UNIT_GRYPHON: return ids->arrow - 14; // hammer
+		case UNIT_DRAGON: return ids->arrow - 13;
+		case UNIT_DAEMON: return ids->arrow - 11;
+		case 96: case 97: return ids->arrow;
+	}
+	return type == 8 || type == 18 ? ids->arrow : type == 9 || type == 19 || type == UNIT_ZULJIN ? ids->axe : 0;
+}
+
+// a unit hits, source is its index or -1 if it is gone meanwhile
+static void damage(const unit_t *a, const int source, const int i) {
+	unit_t *t = &state.game.unit[i];
+	if (is_inert(t->type)) return;
+	const info_t *from = unit_info(a);
+	const int armor = unit_info(t)->armor + extra_armor(t);
+	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce + extra_damage(a);
+	hit -= sim_rand(hit / 2 + 1);
+	if (state.game.cheats & CHEAT_GOD) { // the own units cannot be hurt and kill with one hit
+		if (t->owner == state.game.player) return;
+		if (a->owner == state.game.player) hit = t->hp;
+	}
+	if (!missile_sprite(a->type)) sound_hit(a);
+	sound_help(a, t);
+	t->hp -= hit;
+	// idle soldiers fight back
+	if (!is_building(t->type) && !is_worker(t->type) && t->order == ORDER_STOP && source >= 0 && can_attack(t, &state.game.unit[source])) set_order(t, ORDER_ATTACK, t->x, t->y, source);
+	if (t->hp > 0) return;
+	t->hp = 0;
+	sound_death(t);
+	if (is_building(t->type)) {
+		for (int k = 0; k < state.game.units; k++) { // the builder dies with his building site
+			const unit_t *u = &state.game.unit[k];
+			if (u->used && u->hidden && u->order == ORDER_BUILD && u->target == i) remove_unit(k);
+		}
+		remove_building(i);
+	} else { occupy(i, false); t->dying = 1; t->timer = 0; t->target = -1; t->ox = t->oy = 0; set_anim(t, ANIM_DIE); }
+}
+
+// middle of a unit on the map in pixels
+static void unit_center(const unit_t *u, float *x, float *y) {
+	const float half = (float)(unit_info(u)->size * TILE) / 2;
+	*x = (float)(u->x * TILE + u->ox) + half; *y = (float)(u->y * TILE + u->oy) + half;
+}
+
+static void hit_wall(const unit_t *a, int x, int y);
+
+// send an arrow or axe to a unit or, without a target, to the wall on a tile
+static void shoot(const int source, const int target, const int tx, const int ty) {
+	auto g = &state.game;
+	const unit_t *a = &g->unit[source];
+	for (int i = 0; i < MISSILES_MAX; i++) {
+		missile_t *m = &g->missile[i];
+		if (m->used) continue;
+		*m = (missile_t){ .used = true, .from = *a, .source = source, .target = target, .wall = target < 0, .tx = (int16_t)tx, .ty = (int16_t)ty };
+		if (target >= 0) { m->target_type = g->unit[target].type; m->target_owner = g->unit[target].owner; }
+		unit_center(a, &m->x, &m->y);
+		sound_hit(a);
+		return;
+	}
+	// too many of them in the air
+	if (target >= 0) damage(a, source, target);
+	else hit_wall(a, tx, ty);
+}
+
+// the point a missile flies to, false if there is nothing to hit anymore
+static bool missile_goal(const missile_t *m, float *x, float *y) {
+	if (m->wall) {
+		*x = (float)(m->tx * TILE + TILE / 2); *y = (float)(m->ty * TILE + TILE / 2);
+		return wall_at(m->tx, m->ty) != 0;
+	}
+	const unit_t *t = &state.game.unit[m->target];
+	unit_center(t, x, y);
+	return t->used && !t->dying && !t->hidden && t->type == m->target_type && t->owner == m->target_owner;
+}
+
+// missiles follow their target and hurt it when they arrive
+static void update_missiles(void) {
+	auto g = &state.game;
+	for (int i = 0; i < MISSILES_MAX; i++) {
+		missile_t *m = &g->missile[i];
+		if (!m->used) continue;
+		float x, y;
+		if (!missile_goal(m, &x, &y)) { m->used = false; continue; }
+		const float dx = x - m->x, dy = y - m->y, d = SDL_sqrtf(dx * dx + dy * dy);
+		m->age++;
+		if (d > MISSILE_SPEED) { m->x += dx * MISSILE_SPEED / d; m->y += dy * MISSILE_SPEED / d; continue; }
+		m->used = false;
+		if (m->wall) { hit_wall(&m->from, m->tx, m->ty); continue; }
+		const unit_t *a = &g->unit[m->source];
+		const bool alive = a->used && !a->dying && a->type == m->from.type && a->owner == m->from.owner;
+		damage(&m->from, alive ? m->source : -1, m->target);
+	}
+}
+
+static int approach(const int value, const int step) {
+	return value > 0 ? value - SDL_min(value, step) : value + SDL_min(-value, step);
+}
+
+// run the animation script of a unit until it waits for the next time
+static void animate(const int i) {
+	unit_t *u = &state.game.unit[i];
+	if (u->sleep && --u->sleep) return;
+	const blob_t b = res(ARC_MAIN, ids->scripts);
+	for (int n = 0; n < 64; n++) {
+		const int op = (int)rd8(b, u->pc), a = (int)rd8(b, (size_t)u->pc + 1), c = (int)rd8(b, (size_t)u->pc + 2);
+		switch (op) {
+			case 0x00: u->pc += 1; break;
+			case 0x01: case 0x07: case 0x09: case 0x0c: u->pc += 2; u->sleep = (uint8_t)a; return; // wait
+			case 0x02: case 0x0e: u->pc += 3; break; // two operands which are not used
+			case 0x03: // jump, dying ends with a jump to the empty script
+				u->pc = (uint16_t)(a | c << 8);
+				if (u->dying && u->pc == script_start(u->type, ANIM_NOTHING)) { remove_unit(i); return; }
+				break;
+			case 0x04: u->pc += 2; u->frame = (uint8_t)a; break;
+			case 0x05: case 0x06: case 0x0d: // move, with a new frame too, ships have their own command
+				u->pc += op == 0x06 ? 3 : 2;
+				if (op == 0x06) u->frame = (uint8_t)c;
+				if (!u->ox && !u->oy) break;
+				{ // the steps of the scripts are meant for the grid of the unit
+					const int pixels = on_grid(u->type) ? 2 * a : a;
+					u->ox = (int16_t)approach(u->ox, pixels); u->oy = (int16_t)approach(u->oy, pixels);
+				}
+				if (!u->ox && !u->oy) return; // the next tile has been reached
+				break;
+			case 0x0b: // the moment of the hit
+				u->pc += 1;
+				if (u->order == ORDER_WALL) {
+					if (missile_sprite(u->type)) shoot(i, -1, u->tx, u->ty);
+					else { sound_hit(u); hit_wall(u, u->tx, u->ty); }
+				} else if (u->order == ORDER_ATTACK && u->target >= 0) {
+					if (missile_sprite(u->type)) shoot(i, u->target, 0, 0);
+					else damage(u, i, u->target);
+				}
+				break;
+			default: u->pc += 1; break; // sounds are not played yet
+		}
+	}
+}
+
+static void update_building(const int i) {
+	unit_t *b = &state.game.unit[i];
+	const info_t *type = unit_info(b);
+	const int step = state.game.cheats & CHEAT_BUILD ? CHEAT_SPEED : 1; // for the computers as well
+	if (b->built) {
+		const int total = build_ticks(type), before = type->hp * b->timer / total;
+		b->timer += step;
+		const int now = type->hp * SDL_min(b->timer, total) / total;
+		b->hp = SDL_min(b->hp + now - before, type->hp);
+		if (b->timer < total) return;
+		b->built = false; b->timer = 0;
+		for (int k = 0; k < state.game.units; k++) {
+			unit_t *u = &state.game.unit[k];
+			if (!u->used || !u->hidden || u->order != ORDER_BUILD || u->target != i) continue;
+			if (is_platform(b->type) && is_tanker(u->type)) { set_order(u, ORDER_HARVEST, b->x, b->y, -1); u->mine = (int16_t)i; } // it takes oil at once
+			else { unhide(k, b); set_order(u, ORDER_STOP, 0, 0, -1); }
+		}
+		if (b->owner == state.game.player) { message(localized(STR_MESSAGES, 73, "Work complete.")); sound_work_done(); }
+	} else if (is_tower(b->type)) {
+		if (b->sleep) { b->sleep--; return; }
+		const int e = find_enemy(b, type->range);
+		if (e >= 0) { shoot(i, e, 0, 0); b->sleep = TOWER_RELOAD; }
+	} else if (b->train && is_building(b->train - 1)) {
+		if ((b->timer += step) < build_ticks(info(b->train - 1))) return;
+		const info_t *next = info(b->train - 1);
+		b->hp = SDL_max(1, b->hp + next->hp - type->hp);
+		b->type = (uint8_t)(b->train - 1); b->train = 0; b->timer = 0;
+		if (b->owner == state.game.player) { message(localized(STR_MESSAGES, 73, "Work complete.")); sound_work_done(); }
+	} else if (b->train && (b->timer += step) >= train_ticks(info(b->train - 1))) {
+		int x, y;
+		if (!find_exit(b, b->train - 1, &x, &y)) return;
+		const int unit = add_unit(b->train - 1, b->owner, x, y);
+		if (unit >= 0) sound_ready(&state.game.unit[unit]);
+		b->train = 0; b->timer = 0;
+	} else if (b->research && (b->timer += step) >= train_ticks(&RESEARCH[b->research - 1])) {
+		finish_research(b->owner, b->research - 1);
+		b->research = 0; b->timer = 0;
+		if (b->owner == state.game.player) { message(localized(STR_MESSAGES, 73, "Work complete.")); sound_work_done(); }
+	}
+}
+
+// The megatiles with trees follow each other. A table has a row for each of them, with its new look for every
+// position of a 3x3 area around the chopped tree (the tree itself is in the middle).
+static void find_forest(void) {
+	auto g = &state.game;
+	int low = INT32_MAX, high = 0;
+	for (int group = 0x70; group < 0x7e0; group = group == 0x70 ? 0x700 : group + 0x10) {
+		for (int k = 0; k < 16; k++) {
+			const int mega = tile_mega(group + k);
+			if (!mega) continue;
+			low = SDL_min(low, mega); high = SDL_max(high, mega);
+		}
+	}
+	g->forest = low;
+	g->forests = high >= low ? high - low + 1 : 0;
+}
+
+static void chop_tree(const int tx, const int ty) {
+	auto g = &state.game;
+	blob_t table = res(ARC_MAIN, RES_FOREST);
+	if ((int)rd16(table, 2) != g->forests + 1) table = res(ARC_MAIN, RES_FOREST + 1);
+	for (int p = 0; p < 9; p++) {
+		const int x = tx + p % 3 - 1, y = ty + p / 3 - 1, at = y * g->width + x;
+		if (!is_tree(x, y)) continue;
+		const int code = g->look[at] - g->forest + 1;
+		if (code < 1 || code > g->forests || code == FOREST_STUMP) continue;
+		const int entry = (int)rd16(table, 4 + (size_t)(code * 10 + p + 1) * 2);
+		if (!(entry & 0xfff)) continue;
+		g->look[at] = (uint16_t)(g->forest + (entry & 0xfff) - 1);
+		if (entry & FOREST_CLEARED) g->map[at] = TILE_GRASS;
+	}
+	g->map[ty * g->width + tx] = TILE_GRASS; // the chopped tree is always gone
+}
+
+// The look of a wall depends on its neighbours: a tile group for every combination (bits: north, east, south, west).
+// Each group has the intact, the damaged and the destroyed wall, separated by empty entries.
+static int wall_group(const int x, const int y) {
+	static const uint8_t shapes[16] = { 0, 3, 1, 5, 0, 4, 2, 6, 7, 11, 9, 13, 8, 12, 10, 0 };
+	const int side = wall_at(x, y);
+	int mask = 0;
+	for (int i = 0; i < 4; i++) {
+		const int nx = x + (i == 1) - (i == 3), ny = y + (i == 2) - (i == 0);
+		if (!on_map(nx, ny) || wall_at(nx, ny) == side) mask |= 1 << i;
+	}
+	if (mask == 0) return 0x08 + side; // a single block
+	if (mask == 15) return 0x0a + side; // surrounded by walls
+	return 0x70 + side * 0x10 + shapes[mask];
+}
+
+static int wall_mega(const int group, const int state_) {
+	for (int k = 0, run = -1, before = 0; k < 16; k++) {
+		const int mega = tile_mega(group * 16 + k);
+		if (mega && !before && ++run == state_) return mega;
+		before = mega;
+	}
+	return 0;
+}
+
+static void destroy_wall(const int x, const int y) {
+	auto g = &state.game;
+	const int at = y * g->width + x, rubble = wall_mega(g->map[at] >> 4, 2), side = wall_at(x, y);
+	g->map[at] = TILE_GRASS;
+	g->wall_damage[at] = 0;
+	if (rubble) g->look[at] = (uint16_t)rubble;
+	for (int i = 0; i < 4; i++) { // the neighbours get a new shape
+		const int nx = x + (i == 1) - (i == 3), ny = y + (i == 2) - (i == 0), n = ny * g->width + nx;
+		if (wall_at(nx, ny) != side) continue;
+		const int group = wall_group(nx, ny), look = wall_mega(group, g->wall_damage[n] * 2 >= g->wall_hp[side - 1]);
+		g->map[n] = (uint16_t)(group * 16);
+		if (look) g->look[n] = (uint16_t)look;
+	}
+}
+
+static void hit_wall(const unit_t *a, const int x, const int y) {
+	auto g = &state.game;
+	const int side = wall_at(x, y), at = y * g->width + x;
+	if (!side) return;
+	const info_t *from = unit_info(a);
+	const int armor = g->wall_armor[side - 1], max = g->wall_hp[side - 1];
+	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce;
+	hit -= sim_rand(hit / 2 + 1);
+	if ((g->cheats & CHEAT_GOD) && a->owner == g->player) hit = max;
+	if (g->wall_damage[at] + hit >= max) {
+		if (is_heard(x, y)) play_sound(SFX_COLLAPSE + SDL_rand(3));
+		destroy_wall(x, y);
+		return;
+	}
+	g->wall_damage[at] = (uint8_t)(g->wall_damage[at] + hit);
+	const int damaged = g->wall_damage[at] * 2 >= max ? wall_mega(g->map[at] >> 4, 1) : 0;
+	if (damaged) g->look[at] = (uint16_t)damaged;
+}
+
+static void update_harvest(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	if (u->target >= 0) { // gold mine
+		unit_t *m = &g->unit[u->target];
+		if (!m->used) { set_order(u, ORDER_STOP, 0, 0, -1); return; }
+		if (unit_distance(u, m->x, m->y, 3) > reach(u)) { if (!walk(i, m->x, m->y, 3, reach(u))) u->wait++; return; }
+		u->mine = u->target;
+		hide(i);
+		u->timer = 0;
+		return;
+	}
+	if (is_tanker(u->type)) { set_order(u, ORDER_STOP, 0, 0, -1); return; } // its platform is gone
+	if (!is_tree(u->tx, u->ty)) {
+		int x = u->tx, y = u->ty;
+		if (!find_tree(u, &x, &y)) { set_order(u, ORDER_STOP, 0, 0, -1); return; }
+		u->tx = (int16_t)x; u->ty = (int16_t)y; u->timer = 0;
+	}
+	if (unit_distance(u, u->tx, u->ty, 1) > 1) {
+		if (!walk(i, u->tx, u->ty, 1, 1) && ++u->wait > 3) {
+			int x = u->x, y = u->y;
+			if (find_tree(u, &x, &y)) { u->tx = (int16_t)x; u->ty = (int16_t)y; u->wait = 0; }
+		}
+		return;
+	}
+	face(u, u->tx, u->ty);
+	u->working = true;
+	const bool hatchet = (state.game.cheats & CHEAT_HATCHET) && u->owner == state.game.player;
+	if (u->timer % 25 == 0 && is_heard(u->x, u->y)) play_sound(SFX_CHOP + SDL_rand(4)); // a stroke of the axe
+	if (++u->timer < (hatchet ? CHEAT_CHOP_TICKS : CHOP_TICKS)) return;
+	chop_tree(u->tx, u->ty);
+	u->carry = CARRY_LUMBER;
+	u->order = ORDER_RETURN; u->timer = 0;
+}
+
+// a finished building of either race, the type is the one of the humans
+static bool has_building(const int owner, const int type) {
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u->used && !u->built && u->owner == owner && (u->type & ~1) == type) return true; // of both sides
+	}
+	return false;
+}
+
+// a castle or keep improves the gold of a delivery, a lumber mill the wood
+static int delivery(const int owner, const int goods) {
+	if (goods == CARRY_OIL) return has_building(owner, UNIT_REFINERY) ? 125 : 100;
+	if (goods == CARRY_GOLD) return has_building(owner, 90) ? 120 : has_building(owner, 88) ? 110 : 100;
+	return has_building(owner, 76) ? 125 : 100;
+}
+
+static void update_return(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	const int b = find_depot(u, u->carry);
+	if (b < 0) { set_order(u, ORDER_STOP, 0, 0, -1); return; }
+	const unit_t *depot = &g->unit[b];
+	const int size = unit_info(depot)->size;
+	if (unit_distance(u, depot->x, depot->y, size) > reach(u)) { walk(i, depot->x, depot->y, size, reach(u)); return; }
+	if (u->carry == CARRY_GOLD) g->gold[u->owner] += delivery(u->owner, CARRY_GOLD);
+	else if (u->carry == CARRY_OIL) g->oil[u->owner] += delivery(u->owner, CARRY_OIL);
+	else g->lumber[u->owner] += delivery(u->owner, CARRY_LUMBER);
+	u->carry = 0;
+	hide(i);
+	u->order = ORDER_DEPOT; u->target = (int16_t)b; u->timer = 0; u->wait = 0;
+}
+
+// follow the current order of a unit
+static void update_order(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	const info_t *type = unit_info(u);
+	switch (u->order) {
+		case ORDER_STOP:
+			if (!is_worker(u->type) && (g->tick + i) % 8 == 0) {
+				const int e = find_enemy(u, is_human(u->owner) ? type->react_human : type->react_computer);
+				if (e >= 0) set_order(u, ORDER_ATTACK, u->x, u->y, e);
+			}
+			break;
+		case ORDER_MOVE:
+			if (!unit_distance(u, u->tx, u->ty, 1) || (!walk(i, u->tx, u->ty, 1, 0) && ++u->wait > 8)) set_order(u, ORDER_STOP, 0, 0, -1);
+			break;
+		case ORDER_ATTACK: {
+			if (u->target < 0 || !g->unit[u->target].used || g->unit[u->target].dying || g->unit[u->target].hidden) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
+			const unit_t *t = &g->unit[u->target];
+			const int size = unit_info(t)->size;
+			if (!can_attack(u, t)) { set_order(u, ORDER_MOVE, t->x, t->y, -1); break; }
+			if (unit_distance(u, t->x, t->y, size) > range_of(u)) { walk(i, t->x, t->y, size, range_of(u)); break; }
+			face(u, t->x + size / 2, t->y + size / 2);
+			u->working = true; // the script tells when the target is hit
+			break;
+		}
+		case ORDER_WALL:
+			if (!wall_at(u->tx, u->ty)) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
+			if (unit_distance(u, u->tx, u->ty, 1) > range_of(u)) {
+				if (!walk(i, u->tx, u->ty, 1, range_of(u)) && ++u->wait > 8) set_order(u, ORDER_STOP, 0, 0, -1);
+				break;
+			}
+			face(u, u->tx, u->ty);
+			u->working = true;
+			break;
+		case ORDER_BOARD: {
+			if (u->target < 0 || !g->unit[u->target].used || g->unit[u->target].dying) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
+			const int transport = u->target;
+			const unit_t *t = &g->unit[transport];
+			const int hull = unit_info(t)->size;
+			if (unit_distance(u, t->x, t->y, hull) > SHORE_REACH) walk(i, t->x, t->y, hull, SHORE_REACH); // wait at the coast if it is away
+			else if (cargo(transport) < CARGO_MAX) { hide(i); set_order(u, ORDER_ABOARD, 0, 0, transport); }
+			else set_order(u, ORDER_STOP, 0, 0, -1);
+			break;
+		}
+		case ORDER_HARVEST: update_harvest(i); break;
+		case ORDER_RETURN: update_return(i); break;
+		case ORDER_BUILD: {
+			const int size = info(u->build)->size;
+			if (unit_distance(u, u->tx, u->ty, size) > reach(u)) {
+				if (!is_human(u->owner) && ++u->timer > BUILDER_STEPS) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
+				if (!walk(i, u->tx, u->ty, size, 0) && ++u->wait > 8) { if (u->owner == g->player) message(ids->full ? "Dorthin f\x81hrt kein Weg." : "You cannot reach that spot."); set_order(u, ORDER_STOP, 0, 0, -1); }
+				break;
+			}
+			if (!can_build(u->build, u->tx, u->ty, i)) { if (u->owner == g->player) voice_over(SFX_PLACE_ERROR); if (u->owner == g->player) message(localized(STR_UNITS, 391, "You cannot build there.")); set_order(u, ORDER_STOP, 0, 0, -1); break; }
+			if (!can_pay(u->owner, info(u->build))) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
+			pay(u->owner, info(u->build), 1);
+			hide(i);
+			int oil = 0;
+			const int patch = is_platform(u->build) ? patch_at(u->tx, u->ty) : -1;
+			if (patch >= 0) { oil = g->unit[patch].value; remove_unit(patch); }
+			const int b = add_unit(u->build, u->owner, u->tx, u->ty);
+			if (b < 0) { unhide(i, u); set_order(u, ORDER_STOP, 0, 0, -1); break; }
+			g->unit[b].value = oil;
+			g->unit[b].built = true; g->unit[b].hp = 1;
+			if (u->owner == g->player) play_sound(SFX_CONSTRUCTION);
+			u->target = (int16_t)b;
+			break;
+		}
+	}
+}
+
+static void update_unit(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	if (is_inert(u->type)) return;
+	if (u->dying) {
+		if (++u->timer > TICK_RATE * 10) remove_unit(i);
+		else animate(i);
+		return;
+	}
+	if (is_building(u->type)) { update_building(i); return; }
+	if (u->hidden) {
+		if (u->order == ORDER_DEPOT) { // the goods are unloaded, then back to work
+			if (++u->timer < INSIDE_TICKS) return;
+			unhide(i, u->target >= 0 ? &g->unit[u->target] : u);
+			u->order = ORDER_HARVEST; u->target = u->mine; u->timer = 0;
+			return;
+		}
+		if (u->order != ORDER_HARVEST) return; // builders wait for their building
+		if (++u->timer < INSIDE_TICKS) return;
+		unit_t *m = u->mine >= 0 ? &g->unit[u->mine] : nullptr;
+		if (!m) { unhide(i, u); set_order(u, ORDER_STOP, 0, 0, -1); return; }
+		unhide(i, m);
+		u->carry = is_tanker(u->type) ? CARRY_OIL : CARRY_GOLD; u->order = ORDER_RETURN; u->timer = 0;
+		m->value -= 100;
+		if (m->value <= 0) {
+			if (is_platform(m->type)) message(ids->full ? "Die \x99lquelle ist ersch\x94pft." : "Oil platform is exhausted.");
+			else message(ids->full ? "Die Goldmine ist eingest\x81rzt." : "Gold mine collapsed.");
+			remove_unit(u->mine);
+		}
+		return;
+	}
+	if (u->type == UNIT_CRITTER && u->order == ORDER_STOP && !u->ox && !u->oy && !sim_rand(CRITTER_REST)) { // they stroll around
+		const int d = sim_rand(8), x = u->x + DIR_X[d], y = u->y + DIR_Y[d];
+		if (on_map(x, y) && is_open(false, x, y)) walk(i, x, y, 1, 0);
+	}
+	if (u->type == 19 && u->hp < unit_info(u)->hp && g->tick % TICK_RATE == 0 && has_upgrade(u->owner, UP_REGENERATION)) u->hp++;
+	u->working = false;
+	if (!u->ox && !u->oy) update_order(i); // new orders are only followed on a tile
+	if (!u->used || u->hidden || u->dying) return;
+	set_anim(u, u->working && !u->ox && !u->oy ? ANIM_ATTACK : u->ox || u->oy || is_flyer(u->type) ? ANIM_MOVE : ANIM_STILL);
+	animate(i);
+}
+
+
+//==[[ Computer Routines ]]=============================================================================================
+
+// The scripts of the computer players are stored in the resource ids->ai. It starts with an offset for every AI type of
+// a map. At this offset follow the offsets of the build list and of a second list (not used yet) and the script.
+// The script knows four commands: 0 var value (set a variable), 1 offset (jump), 2 ticks (wait) and 3 condition
+// (wait until it is true). It has been decoded from the original executable.
+
+static void load_computer(const int owner, const int type, const int side) {
+	const blob_t b = res(ARC_MAIN, ids->ai);
+	const size_t entry = rd16(b, (size_t)type * 2);
+	state.game.computer[owner] = (computer_t){ .active = entry != 0, .side = (uint8_t)side, .pc = (uint16_t)(entry + 4), .builds = (uint16_t)rd16(b, entry) };
+}
+
+// count the units of a type, with the ones in training
+static int count_units(const int owner, const int type) {
+	int n = 0;
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u->used && u->owner == owner && !u->dying) n += (u->type == type) + (u->train == type + 1);
+	}
+	return n;
+}
+
+// what the units of the computer are good for
+enum { FORCE_NONE, FORCE_LAND, FORCE_SEA, FORCE_AIR };
+static int force_of(const int type) {
+	if (is_building(type) || is_worker(type) || is_tanker(type) || is_transport(type) || type == 40 || type == 41) return FORCE_NONE;
+	return is_naval(type) ? FORCE_SEA : is_flyer(type) ? FORCE_AIR : FORCE_LAND;
+}
+
+static int count_force(const int owner, const int force) {
+	int n = 0;
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		n += u->used && u->owner == owner && !u->dying && force_of(u->type) == force;
+	}
+	return n;
+}
+
+static bool condition(const int owner, const int which) {
+	const computer_t *c = &state.game.computer[owner];
+	const int side = c->side;
+	switch (which) {
+		case 0: return count_units(owner, 72 + side) > 0; // shipyard
+		case 1: return count_units(owner, 88 + side) > 0; // keep or stronghold
+		case 2: return count_units(owner, 90 + side) > 0; // castle or fortress
+		case 3: return count_units(owner, UNIT_PEASANT + side) >= c->var[AI_WORKERS];
+		case 4: return count_force(owner, FORCE_LAND) >= c->var[AI_SOLDIERS] * c->var[AI_SOLDIERS_ON];
+		case 5: return count_force(owner, FORCE_SEA) >= c->var[AI_SHIPS] * c->var[AI_SHIPS_ON];
+		case 6: return count_force(owner, FORCE_AIR) >= c->var[AI_FLYERS] * c->var[AI_FLYERS_ON];
+		case 7: return count_units(state.game.player, UNIT_PEASANT) + count_units(state.game.player, UNIT_PEON) > 0;
+		default: return false;
+	}
+}
+
+static void run_script(const int owner) {
+	computer_t *c = &state.game.computer[owner];
+	if (c->wait) { c->wait--; return; }
+	const blob_t b = res(ARC_MAIN, ids->ai);
+	for (int n = 0; n < 256 && !c->wait; n++) {
+		switch (rd8(b, c->pc)) {
+			case 0: {
+				const size_t var = rd8(b, (size_t)c->pc + 1);
+				if (var < AI_VARS) c->var[var] = (uint8_t)rd8(b, (size_t)c->pc + 2);
+				c->pc += 3;
+				break;
+			}
+			case 1: c->pc = (uint16_t)rd16(b, (size_t)c->pc + 1); break;
+			case 2: c->wait = rd32(b, (size_t)c->pc + 1); c->pc += 5; break;
+			case 3:
+				if (!condition(owner, (int)rd8(b, (size_t)c->pc + 1))) return;
+				c->pc += 2;
+				break;
+			default: c->active = false; return;
+		}
+	}
+}
+
+// The tiles which a worker or tanker can reach. Buildings and units which stand around are in the way, the others will move on.
+static bool reached[MAP_MAX * MAP_MAX];
+static bool is_passable(const bool naval, const int x, const int y) {
+	if (!(naval ? is_water(x, y) : is_ground(x, y))) return false;
+	const int o = state.game.occupied[y * state.game.width + x];
+	return !o || (!is_building(state.game.unit[o - 1].type) && state.game.unit[o - 1].order != ORDER_STOP);
+}
+
+static void explore(const unit_t *u) {
+	static uint16_t queue[MAP_MAX * MAP_MAX];
+	const bool naval = is_naval(u->type);
+	const int w = state.game.width, stride = naval ? 2 : 1;
+	memset(reached, 0, sizeof(reached));
+	int head = 0, tail = 0;
+	queue[tail++] = (uint16_t)(u->y * w + u->x);
+	reached[u->y * w + u->x] = true;
+	while (head < tail) {
+		const int c = queue[head++];
+		for (int d = 0; d < 8; d++) {
+			const int x = c % w + DIR_X[d] * stride, y = c / w + DIR_Y[d] * stride;
+			if (!on_map(x, y) || reached[y * w + x] || !is_passable(naval, x, y)) continue;
+			if (naval && (!is_passable(true, x + 1, y) || !is_passable(true, x, y + 1) || !is_passable(true, x + 1, y + 1))) continue;
+			reached[y * w + x] = true;
+			queue[tail++] = (uint16_t)(y * w + x);
+		}
+	}
+}
+
+// a place for the computer: the worker has to get there and there must be a way around the building
+static bool good_site(const int type, const int x, const int y, const int worker) {
+	if (!can_build(type, x, y, worker)) return false;
+	const int size = info(type)->size, w = state.game.width;
+	bool access = false;
+	for (int v = y - 1; v <= y + size; v++) for (int u = x - 1; u <= x + size; u++) {
+		if (!on_map(u, v)) continue;
+		access |= reached[v * w + u];
+		const int o = state.game.occupied[v * w + u];
+		if (o && (is_building(state.game.unit[o - 1].type))) return false;
+	}
+	return access;
+}
+
+// Send a worker to the closest free place for a building. Halls are built next to a gold mine which has none.
+// Without a place the result is false.
+static bool build_somewhere(const int worker, const int type) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[worker];
+	int cx = u->x, cy = u->y;
+	explore(u);
+	if (is_hall(type)) {
+		for (int i = 0, best = INT32_MAX; i < g->units; i++) {
+			const unit_t *m = &g->unit[i];
+			if (!m->used || m->type != UNIT_MINE) continue;
+			bool taken = false;
+			for (int k = 0; k < g->units; k++) taken |= g->unit[k].used && is_hall(g->unit[k].type) && unit_distance(&g->unit[k], m->x, m->y, 3) < 12;
+			const int d = unit_distance(u, m->x, m->y, 3);
+			if (!taken && d < best) { best = d; cx = m->x; cy = m->y; }
+		}
+	}
+	const int far = is_shore(type) ? 64 : 24;
+	for (int r = 2; r < far; r++) for (int y = cy - r; y <= cy + r; y++) for (int x = cx - r; x <= cx + r; x++) {
+		if (SDL_max(abs(x - cx), abs(y - cy)) != r || !good_site(type, x, y, worker)) continue;
+		u->build = (uint8_t)type;
+		set_order(u, ORDER_BUILD, x, y, -1);
+		return true;
+	}
+	return false;
+}
+
+// buildings which have become stronger still count for the list
+static int count_houses(const int owner, const int type, const int side) {
+	int n = count_units(owner, type + side);
+	if (type == 74) n += count_units(owner, 88 + side) + count_units(owner, 90 + side);
+	if (type == 64) n += count_units(owner, 96 + side) + count_units(owner, 98 + side);
+	return n;
+}
+
+// Entries of the build list from 128 on are research. The numbers have been derived from the order of the lists, where
+// they follow the building which is needed. Spells (145 to 151) cannot be cast yet.
+static int listed_research(const int entry) {
+	switch (entry) { // index of RESEARCHES
+		case 128: case 129: return 3; // arrows
+		case 130: return 4;
+		case 131: return 6;
+		case 132: return 5;
+		case 133: return 7;
+		case 134: case 135: return 0; // swords
+		case 136: case 137: return 1; // shields
+		case 138: case 139: return 2; // catapults
+		case 140: case 141: return 8; // ship cannons
+		case 142: case 143: return 9; // ship armor
+		case 144: return 10; // paladins
+		default: return -1;
+	}
+}
+
+// the oil costs cannot be paid without tankers
+static bool can_save(const int owner, const info_t *what) {
+	return state.game.oil[owner] >= what->oil || count_units(owner, UNIT_TANKER + state.game.computer[owner].side) > 0;
+}
+
+// follow an entry of the build list which is not a building, false if it is worth to wait for the resources
+static bool advance(const int owner, const int entry, const int step) {
+	auto g = &state.game;
+	const int side = g->computer[owner].side;
+	if (entry == 152 || entry == 153) { // keep and castle
+		const int to = entry == 152 ? 88 : 90;
+		if (has_building(owner, 90) || has_building(owner, to) || count_units(owner, to + side)) return true;
+		if (to == 88 ? !has_building(owner, 60) : !has_building(owner, 66) || !has_building(owner, 82) || !has_building(owner, 76)) return true;
+		for (int i = 0; i < g->units; i++) {
+			const unit_t *b = &g->unit[i];
+			if (!b->used || b->owner != owner || b->built || b->train || b->type != (to == 88 ? 74 : 88) + side || !can_save(owner, info(to + side))) continue;
+			if (!can_pay(owner, info(to + side))) return false;
+			upgrade_building(i, to + side);
+			return true;
+		}
+		return true;
+	}
+	const int which = listed_research(entry);
+	if (which < 0) return true;
+	const research_t *r = &RESEARCHES[which];
+	if (has_upgrade(owner, r->id[side] + step)) return true;
+	const int id = next_upgrade(owner, r);
+	if (id < 0 || !can_save(owner, &RESEARCH[id])) return true;
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *b = &g->unit[i];
+		if (!b->used || b->owner != owner || b->built || b->train || b->research || (b->type & ~1) != r->house) continue;
+		if (!can_pay(owner, &RESEARCH[id])) return false;
+		start_research(i, id);
+		return true;
+	}
+	return true;
+}
+
+// the next missing entry of the build list
+static void build_next(const int owner) {
+	auto g = &state.game;
+	const computer_t *c = &g->computer[owner];
+	const blob_t b = res(ARC_MAIN, ids->ai);
+	int worker = -1;
+	bool building = false;
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->owner != owner || u->dying || !is_worker(u->type)) continue;
+		building |= u->order == ORDER_BUILD; // one building at a time
+		if (!u->hidden) worker = i;
+	}
+	if (building) worker = -1;
+	// farms are not part of the list, they are built when food is needed
+	if (count_houses(owner, 74, c->side) && food_used(owner) >= food_supply(owner)) {
+		if (worker >= 0 && can_pay(owner, info(58 + c->side))) build_somewhere(worker, 58 + c->side);
+		return;
+	}
+	uint8_t wanted[256] = {};
+	for (int k = 0; k < c->var[AI_BUILDS]; k++) {
+		const int entry = (int)rd8(b, (size_t)c->builds + (size_t)k);
+		if (entry == 0xff) return;
+		if (entry >= 128) {
+			const bool second = entry <= 143 && (entry & 1) && (entry < 130 || entry > 133);
+			if (!advance(owner, entry, second)) return;
+			continue;
+		}
+		const int type = (entry & ~1) + c->side; // the list is the same for both sides
+		const info_t *what = info(type);
+		if (++wanted[entry] <= count_houses(owner, entry & ~1, c->side) || !what || !is_building(type) || is_inert(type) || !can_save(owner, what)) continue;
+		if (worker < 0 || !can_pay(owner, what)) return; // save the resources
+		if (build_somewhere(worker, type)) return;
+	}
+}
+
+// let an idle worker gather gold or wood
+static void gather(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	if (i % 2 == 0) for (int k = 0; k < g->units; k++) {
+		const unit_t *m = &g->unit[k];
+		if (!m->used || m->type != UNIT_MINE || unit_distance(u, m->x, m->y, 3) > 16) continue;
+		u->mine = (int16_t)k;
+		set_order(u, ORDER_HARVEST, m->x, m->y, k);
+		return;
+	}
+	int x = u->x, y = u->y;
+	if (find_tree(u, &x, &y)) { u->mine = -1; set_order(u, ORDER_HARVEST, x, y, -1); }
+}
+
+// the wanted number of each unit, where it is trained and what else is needed
+static const struct { uint8_t var, type, house, needs; } TRAINING[] = {
+	{ AI_FOOTMEN, 0, 60, 0 }, { AI_ARCHERS, 8, 60, 76 }, { AI_CATAPULTS, 4, 60, 82 }, { AI_KNIGHTS, 6, 60, 66 }, { AI_MAGES, 10, 80, 0 },
+	{ AI_TANKERS, UNIT_TANKER, UNIT_SHIPYARD, 0 }, { AI_DESTROYERS, UNIT_DESTROYER, UNIT_SHIPYARD, 0 }, { AI_TRANSPORTS, UNIT_TRANSPORT, UNIT_SHIPYARD, UNIT_FOUNDRY },
+	{ AI_BATTLESHIPS, 32, UNIT_SHIPYARD, UNIT_FOUNDRY }, { AI_SUBMARINES, 38, UNIT_SHIPYARD, 68 }, { AI_MACHINES, 40, 68, 0 }, { AI_GRYPHONS, UNIT_GRYPHON, 70, 0 },
+};
+
+static void train_wanted(const int owner, const int house) {
+	const computer_t *c = &state.game.computer[owner];
+	for (int k = 0; k < (int)SDL_arraysize(TRAINING); k++) {
+		const int type = TRAINING[k].type + c->side, better = promoted(owner, type);
+		if (TRAINING[k].house != (state.game.unit[house].type & ~1) || !c->var[TRAINING[k].var]) continue;
+		if (TRAINING[k].needs && !has_building(owner, TRAINING[k].needs)) continue;
+		if (count_units(owner, type) + (better != type ? count_units(owner, better) : 0) >= c->var[TRAINING[k].var]) continue;
+		if (!can_pay(owner, info(better))) continue;
+		train_unit(house, type);
+		return;
+	}
+}
+
+// an idle tanker takes oil from a platform or builds one
+static void drill(const int owner, const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	const int type = UNIT_PLATFORM + g->computer[owner].side;
+	int platform = -1, patch = -1, near = INT32_MAX, close = INT32_MAX;
+	bool building = false;
+	explore(u);
+	for (int k = 0; k < g->units; k++) {
+		const unit_t *e = &g->unit[k];
+		if (!e->used || e->dying) continue;
+		building |= e->owner == owner && is_tanker(e->type) && e->order == ORDER_BUILD;
+		const int d = unit_distance(u, e->x, e->y, 3);
+		if (e->type == type && e->owner == owner && !e->built && d < near) { near = d; platform = k; }
+		if (e->type != UNIT_PATCH || d >= close) continue;
+		bool access = false; // from the grid cells around it
+		for (int y = e->y - 3; y < e->y + 5; y++) for (int x = e->x - 3; x < e->x + 5; x++) access |= on_map(x, y) && reached[y * g->width + x] && square_distance(x, y, 2, e->x, e->y, 3) <= 2;
+		if (access) { close = d; patch = k; }
+	}
+	const bool more = count_units(owner, type) * 2 < count_units(owner, UNIT_TANKER + g->computer[owner].side);
+	if (patch >= 0 && !building && more && can_pay(owner, info(type))) {
+		u->build = (uint8_t)type;
+		set_order(u, ORDER_BUILD, g->unit[patch].x, g->unit[patch].y, -1);
+	} else if (platform >= 0) { u->mine = (int16_t)platform; set_order(u, ORDER_HARVEST, g->unit[platform].x, g->unit[platform].y, platform); }
+}
+
+// waiting ships leave the surroundings of a shipyard, or the next ship cannot leave it
+static void clear_harbor(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	int yard = -1;
+	for (int k = 0; k < g->units && yard < 0; k++) {
+		const unit_t *b = &g->unit[k];
+		if (b->used && b->owner == u->owner && is_shipyard(b->type) && unit_distance(u, b->x, b->y, 3) < HARBOR) yard = k;
+	}
+	if (yard < 0) return;
+	explore(u);
+	int tx = -1, ty = -1;
+	for (int y = 0, best = INT32_MAX; y < g->height; y += 2) for (int x = 0; x < g->width; x += 2) {
+		if (!reached[y * g->width + x] || square_distance(x, y, 2, g->unit[yard].x, g->unit[yard].y, 3) < HARBOR) continue;
+		const int d = SDL_max(abs(x - u->x), abs(y - u->y));
+		if (d < best) { best = d; tx = x; ty = y; }
+	}
+	if (tx >= 0) set_order(u, ORDER_MOVE, tx, ty, -1);
+}
+
+// send a unit to the closest thing of a human player
+static void raid(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	for (int k = 0, best = INT32_MAX; k < g->units; k++) {
+		const unit_t *e = &g->unit[k];
+		if (!e->used || e->hidden || e->dying || !is_human(e->owner) || is_inert(e->type) || !can_attack(u, e)) continue;
+		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
+		if (d < best) { best = d; set_order(u, ORDER_ATTACK, u->x, u->y, k); }
+	}
+}
+
+// do what the variables of the script ask for
+static void follow_variables(const int owner) {
+	auto g = &state.game;
+	computer_t *c = &g->computer[owner];
+	const int side = c->side;
+	static const uint8_t attack[] = { [FORCE_NONE] = 0, [FORCE_LAND] = AI_ATTACK, [FORCE_SEA] = AI_ATTACK_SEA, [FORCE_AIR] = AI_ATTACK_AIR };
+	int hall = -1;
+	for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner == owner && is_hall(g->unit[i].type)) hall = i;
+	for (int i = 0; i < g->units; i++) {
+		unit_t *u = &g->unit[i];
+		if (!u->used || u->owner != owner || u->dying || u->hidden) continue;
+		const int force = force_of(u->type);
+		if (is_hall(u->type) && count_units(owner, UNIT_PEASANT + side) < c->var[AI_WORKERS]) train_unit(i, UNIT_PEASANT + side);
+		else if ((u->type & ~1) == 64 && has_building(owner, 76) && g->gold[owner] > 2 * info(96 + side)->gold) upgrade_building(i, 96 + side); // to a guard tower
+		else if (is_building(u->type)) train_wanted(owner, i);
+		else if (u->order != ORDER_STOP) continue;
+		else if (is_worker(u->type) && hall >= 0) gather(i);
+		else if (is_tanker(u->type)) drill(owner, i);
+		else if (force != FORCE_NONE && c->var[attack[force]]) raid(i);
+		else if (is_naval(u->type)) clear_harbor(i);
+	}
+	c->var[AI_ATTACK] = c->var[AI_ATTACK_SEA] = c->var[AI_ATTACK_AIR] = 0;
+	build_next(owner);
+}
+
+static void update_computer(void) {
+	for (int i = 0; i < PLAYERS; i++) {
+		if (!state.game.computer[i].active) continue;
+		run_script(i);
+		if (state.game.tick % TICK_RATE == 0) follow_variables(i);
+	}
+}
+
+// calculate which tiles can be seen and which have been explored
+static void update_sight(void) {
+	auto g = &state.game;
+	if (g->cheats & CHEAT_SIGHT) { // the whole map
+		memset(g->visible, 1, sizeof(g->visible));
+		memset(g->explored, 1, sizeof(g->explored));
+		return;
+	}
+	memset(g->visible, 0, sizeof(g->visible));
+	if (state.net.active) { // the simulation asks what each player has explored
+		for (int i = 0; i < g->units; i++) {
+			const unit_t *u = &g->unit[i];
+			if (!u->used || u->dying || !is_human(u->owner)) continue;
+			const int size = unit_info(u)->size, r = u->built ? 1 : sight_of(u);
+			const int cx = u->x + size / 2, cy = u->y + size / 2;
+			for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+				const int x = cx + dx, y = cy + dy;
+				if (on_map(x, y) && dx * dx + dy * dy <= (r + 1) * (r + 1)) g->seen[y * g->width + x] |= (uint8_t)(1 << u->owner);
+			}
+		}
+	}
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->owner != g->player || u->dying) continue;
+		// the sight of the original starts at one tile in the middle of the unit and is a slightly angular circle
+		const int size = unit_info(u)->size, r = u->built ? 1 : sight_of(u);
+		const int cx = u->x + size / 2, cy = u->y + size / 2;
+		for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+			const int x = cx + dx, y = cy + dy;
+			if (on_map(x, y) && dx * dx + dy * dy <= (r + 1) * (r + 1)) g->visible[y * g->width + x] = g->explored[y * g->width + x] = 1;
+		}
+	}
+	// without the fog everything which has been explored stays visible
+	if (state.net.active ? !state.net.rules.fog : !state.settings.fog) for (int i = 0; i < g->width * g->height; i++) g->visible[i] |= g->explored[i];
+}
+
+
+// the first missions ask for four farms, a barracks and a lumber mill
+// units which wait for help join the player when one of the own units comes close
+static void rescue_units(void) {
+	auto g = &state.game;
+	for (int i = 0; i < g->units; i++) {
+		unit_t *r = &g->unit[i];
+		if (!r->used || r->dying || !g->rescue[r->owner & 15]) continue;
+		for (int k = 0; k < g->units; k++) {
+			const unit_t *u = &g->unit[k];
+			if (!u->used || u->dying || u->hidden || u->owner != g->player || is_building(u->type)) continue;
+			if (unit_distance(u, r->x, r->y, unit_info(r)->size) > 2) continue;
+			r->owner = (uint8_t)g->player; r->rescued = true;
+			if (!is_building(r->type)) sound_ready(r);
+			break;
+		}
+	}
+}
+
+static void check_goal(void) {
+	auto g = &state.game;
+	if (state.net.active || state.net.custom) { // the last player with units wins
+		if (g->over || (g->cheats & CHEAT_NEVER)) return;
+		int alive = 0;
+		for (int i = 0; i < g->units; i++) if (g->unit[i].used && !g->unit[i].dying && g->unit[i].owner < NET_PLAYERS) alive |= 1 << g->unit[i].owner;
+		const bool alone = !state.net.custom && state.net.humans == 1 << g->player; // a match with a single player never ends
+		if (!(alive >> g->player & 1)) g->dialog = DIALOG_DEFEAT;
+		else if (alive == 1 << g->player && !alone) g->dialog = DIALOG_VICTORY;
+		g->over = g->dialog == DIALOG_DEFEAT || g->dialog == DIALOG_VICTORY;
+		return;
+	}
+	rescue_units();
+	if (g->cheats & CHEAT_NEVER) return; // neither victory nor defeat
+	int farms = 0, barracks = 0, mills = 0, own = 0, shipyards = 0, platforms = 0, heroes = 0, circle = -1;
+	const int hero = g->race ? UNIT_ZULJIN : 8; // who has to be saved in the second mission
+	bool arrived = false;
+	for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].type == UNIT_CIRCLE) circle = i;
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->dying) continue;
+		if (u->type == hero && (u->rescued || g->rescue[u->owner & 15])) {
+			heroes++;
+			if (u->rescued && circle >= 0 && !u->ox && !u->oy && unit_distance(u, g->unit[circle].x, g->unit[circle].y, 2) == 0) arrived = true;
+		}
+		if (u->owner != g->player) continue;
+		own++;
+		if (u->built) continue;
+		farms += u->type == 58 || u->type == 59;
+		barracks += u->type == 60 || u->type == 61;
+		mills += is_mill(u->type);
+		shipyards += is_shipyard(u->type);
+		platforms += is_platform(u->type);
+	}
+	// the goals of the later missions are not implemented yet, they can only be won with a cheat
+	bool won = false;
+	if (state.mission == 0) won = farms >= 4 && barracks && (mills || ids->full);
+	else if (state.mission == 1) won = arrived;
+	else if (state.mission == 2) won = shipyards && platforms >= 4;
+	if (won) g->dialog = DIALOG_VICTORY;
+	else if ((!own && g->army) || (state.mission == 1 && !heroes)) g->dialog = DIALOG_DEFEAT;
+}
+
+
+//==[[ Setting Routines ]]==============================================================================================
+
+static const settings_t SETTINGS_DEFAULT = { .music = 8, .sound = 8, .speed = 6, .mouse_scroll = 10, .key_scroll = 10,
+	.speech = 1, .feedback = 1, .building = 1, .war1_mouse = 0, .fog = 1, .terrain = 1, .tips = 1, .tip = 0 };
+
+// the middle of the volume sliders is a bit quieter than the files are
+static void apply_settings(void) {
+	const float music = (float)state.settings.music / 8, sound = (float)state.settings.sound / 8;
+	if (state.audio.music_stream) SDL_SetAudioStreamGain(state.audio.music_stream, music);
+	if (state.audio.stream) SDL_SetAudioStreamGain(state.audio.stream, sound);
+	for (int i = 0; i < VOICES; i++) if (state.audio.voices[i]) SDL_SetAudioStreamGain(state.audio.voices[i], sound);
+	if (state.game.width) update_sight(); // the fog of war may have been switched
+}
+
+static void load_settings(void) {
+	state.settings = SETTINGS_DEFAULT;
+	if (!state.core.pref[0]) return;
+	char path[1100];
+	SDL_snprintf(path, sizeof(path), "%ssettings.dat", state.core.pref);
+	size_t size;
+	uint8_t *data = SDL_LoadFile(path, &size);
+	if (data && size == sizeof(settings_t)) {
+		memcpy(&state.settings, data, size);
+		for (uint8_t *v = &state.settings.music; v <= &state.settings.key_scroll; v++) *v = SDL_min(*v, SLIDER_MAX);
+		if (state.settings.tip > 55) state.settings.tip = 0;
+	}
+	SDL_free(data);
+}
+
+static void save_settings(void) {
+	apply_settings();
+	if (!state.core.pref[0]) return;
+	char path[1100];
+	SDL_snprintf(path, sizeof(path), "%ssettings.dat", state.core.pref);
+	SDL_SaveFile(path, &state.settings, sizeof(state.settings)); // a failure only loses the preferences
+}
+
+
+//==[[ Screen Routines ]]===============================================================================================
+
+// silence the voice, which also plays the sound of an act and the narrator
+static void hush(void) {
+	if (state.audio.voices[0]) SDL_ClearAudioStream(state.audio.voices[0]);
+}
+
+static void set_screen(const int screen) {
+	if (state.ui.screen == SCREEN_BRIEFING && screen != SCREEN_BRIEFING) hush(); // the narrator stops
+	state.ui.screen = screen;
+	if (state.video.window) { // text is only typed into the name and the address
+		if (screen == SCREEN_NAME || screen == SCREEN_ADDRESS) SDL_StartTextInput(state.video.window);
+		else SDL_StopTextInput(state.video.window);
+	}
+	state.ui.count = state.ui.controls = 0;
+	state.ui.pressed = state.ui.held = -1;
+	state.ui.ticks = 0;
+	state.ui.fade = 0;
+}
+
+static void add_button(const int x, const int y, const int w, const int h, const char *text, const int action, const bool enabled) {
+	if (state.ui.count >= BUTTONS_MAX || !*text) return;
+	state.ui.button[state.ui.count++] = (button_t){ .x = x, .y = y, .w = w, .h = h, .text = text + 1, .key = SDL_tolower((uint8_t)text[0]), .action = action, .enabled = enabled };
+}
+
+static bool is_shareware(void) {
+	return state.data[ARC_REZ].count > REZ_LAYOUT_SHAREWARE && state.data[ARC_STR].count > STR_SHAREWARE && res(ARC_REZ, REZ_LAYOUT_SHAREWARE).data;
+}
+
+// add a button with the position of a layout, the first record of it is the screen itself
+static void add_layout_button(const int layout, const int record, const char *text, const int action, const bool enabled) {
+	const blob_t b = res(ARC_REZ, layout);
+	const size_t p = (size_t)record * 72;
+	add_button(rds16(b, p + 4), rds16(b, p + 6), rds16(b, p + 12), rds16(b, p + 14), text, action, enabled);
+}
+
+static void open_menu(const int screen) {
+	set_screen(screen);
+	if (screen == SCREEN_SINGLE && ids->full) { // the full version has own scenarios too
+		add_layout_button(ids->layout_main, 1, "n\x04n\x01""euer Feldzug", ACT_CAMPAIGN, true);
+		add_layout_button(ids->layout_main, 2, "s\x04S\x01piel laden", ACT_NONE, true);
+		add_layout_button(ids->layout_main, 3, "e\x04""e\x01igenes Szenario", ACT_CUSTOM, true);
+		add_layout_button(ids->layout_main, 4, game_text(STR_CAMPAIGN, 3), ACT_BACK, true);
+		return;
+	}
+	if (screen == SCREEN_SINGLE) {
+		add_layout_button(ids->layout_campaign, 1, "n\x04N\x01""ew Campaign", ACT_CAMPAIGN, true);
+		add_layout_button(ids->layout_campaign, 2, "l\x04L\x01oad Game", ACT_NONE, true);
+		add_layout_button(ids->layout_campaign, 3, game_text(STR_CAMPAIGN, 3), ACT_BACK, true);
+		return;
+	}
+	if (screen == SCREEN_CAMPAIGN) { // the full version starts with the orcs
+		const int first = ids->full;
+		add_layout_button(ids->layout_campaign, 1, game_text(STR_CAMPAIGN, first ? 1 : 2), first ? ACT_ORC : ACT_HUMAN, true);
+		add_layout_button(ids->layout_campaign, 2, game_text(STR_CAMPAIGN, first ? 2 : 1), first ? ACT_HUMAN : ACT_ORC, true);
+		add_layout_button(ids->layout_campaign, 3, game_text(STR_CAMPAIGN, 3), ACT_BACK, true);
+		return;
+	}
+	// the shareware version has two more buttons
+	const bool shareware = is_shareware();
+	const int layout = shareware ? REZ_LAYOUT_SHAREWARE : ids->layout_main, table = shareware ? STR_SHAREWARE : STR_MAIN, first = shareware ? 3 : 1;
+	for (int i = 1; i < first; i++) add_layout_button(layout, i, game_text(table, i), ACT_NONE, true);
+	add_layout_button(layout, first, game_text(table, first), ACT_SINGLE, true);
+	add_layout_button(layout, first + 1, game_text(table, first + 1), ids->full ? ACT_MULTIPLAYER : ACT_NONE, true);
+	add_layout_button(layout, first + 2, game_text(table, first + 2), ACT_REPLAY, true);
+	add_layout_button(layout, first + 3, game_text(table, first + 3), ACT_NONE, true); // credits
+	add_layout_button(layout, first + 4, game_text(table, first + 4), ACT_EXIT, true);
+}
+
+static void open_title(void) { set_screen(SCREEN_TITLE); }
+
+// play the logo and the intro, afterwards the title screen is shown
+static void play_video(int index) {
+	for (; index < 2; index++) {
+		const int archive = index ? ARC_MUD : ARC_MAIN, id = index ? MUD_INTRO : ids->logo;
+		if (id < state.data[archive].count && open_smk(res(archive, id))) {
+			set_screen(SCREEN_VIDEO);
+			state.ui.video = index;
+			return;
+		}
+	}
+	stop_video();
+	open_title();
+}
+
+// decode all frames of the video which are due
+static void update_smk(void) {
+	if (state.ui.screen != SCREEN_VIDEO || state.core.paused) return;
+	const uint64_t now = SDL_GetTicksNS();
+	while (now >= state.smk.next) {
+		if (!next_frame()) { play_video(state.ui.video + 1); return; }
+		state.smk.next += state.smk.frame_time;
+	}
+}
+
+// terrain, resources and unit data of a map
+static void load_terrain(const blob_t f, const int id) {
+	const blob_t dim = pud_chunk(f, "DIM "), tiles = pud_chunk(f, "MTXM");
+	auto g = &state.game;
+	memset(g, 0, sizeof(*g));
+	memset(g->allowed, 0xff, sizeof(g->allowed));
+	memset(g->upgrades_allowed, 0xff, sizeof(g->upgrades_allowed));
+	memset(g->spells_allowed, 0xff, sizeof(g->spells_allowed));
+	g->width = (int)rd16(dim, 0); g->height = (int)rd16(dim, 2);
+	if (g->width < 1 || g->height < 1 || g->width > MAP_MAX || g->height > MAP_MAX || tiles.size < (size_t)(g->width * g->height) * 2) fail("The map %d is damaged", id);
+	for (int i = 0; i < g->width * g->height; i++) g->map[i] = (uint16_t)rd16(tiles, (size_t)i * 2);
+
+	// the tileset of the map, the shareware version has only the winter one
+	static const int tilesets[] = { 2, 18, 10, 2 };
+	const int era = (state.net.active || state.net.custom) && state.net.rules.era ? state.net.rules.era - 1 : (int)rd16(pud_chunk(f, "ERA "), 0);
+	g->tiles = era < 4 ? tilesets[era] : 18;
+	g->era = era < 3 ? era : 0;
+	if (!res(ARC_MAIN, g->tiles).data) g->tiles = 18;
+	for (int i = 0; i < g->width * g->height; i++) g->look[i] = (uint16_t)tile_mega(g->map[i]);
+	find_forest();
+
+	const blob_t gold = pud_chunk(f, "SGLD"), lumber = pud_chunk(f, "SLBR"), oil = pud_chunk(f, "SOIL");
+	for (int i = 0; i < PLAYERS; i++) {
+		g->gold[i] = (int)rd16(gold, (size_t)i * 2); g->lumber[i] = (int)rd16(lumber, (size_t)i * 2); g->oil[i] = (int)rd16(oil, (size_t)i * 2);
+	}
+}
+
+// What the missions of the campaign allow to build and train, one bit for each kind as in the ALOW section of a map.
+// The maps of the campaign do not have it, the values are those of a table in WAR2.EXE of the full version.
+static const uint32_t CAMPAIGN_ALLOWED[28] = {
+	0x04030003, 0x04030003, 0x04070013, 0x04070013, 0x440700d3, 0x440700d3, 0x466701d3, 0x466701d3,
+	0x6ee709d7, 0x6ee709d7, 0x6eef09df, 0x00000000, 0x6eef0bdf, 0x6eef09df, 0x7fef2bdf, 0x6eef0bdf,
+	0x00000000, 0x7fef2bdf, 0x7fef2bdf, 0x7fef6bdf, 0x7fff6bff, 0x7fff6bff, 0x7fff6fff, 0x7fff6fff,
+	0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff,
+};
+
+// the same for the upgrades
+static const uint32_t CAMPAIGN_UPGRADES[28] = {
+	0x00000, 0x00000, 0x00001, 0x00001, 0x00003, 0x00003, 0x00143, 0x00143, 0x01157, 0x01157, 0xf317f, 0x00000, 0xf33ff, 0xf317f,
+	0xf33ff, 0xf33ff, 0x00000, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff, 0xf33ff,
+};
+static const uint32_t CAMPAIGN_SPELLS[28] = { // with the paladins and ogre-mages
+	[14] = 0x100003, [16] = 0x100003, [17] = 0x100c00, [18] = 0x10000b, [19] = 0x140c00, [20] = 0x10005b, [21] = 0x152c00,
+	[22] = 0x1000db, [23] = 0x15ac00, [24] = 0x1003db, [25] = 0x1fac00, [26] = 0x1003db, [27] = 0x1fac00,
+};
+
+// load a map of the campaign, the race selects the human player and the look of the screen
+static void start_map(const int id, const int race) {
+	const blob_t f = res(ARC_MAIN, id);
+	const blob_t units = pud_chunk(f, "UNIT"), owners = pud_chunk(f, "OWNR");
+	const blob_t types = pud_chunk(f, "AIPL"), sides = pud_chunk(f, "SIDE");
+	auto g = &state.game;
+	load_terrain(f, id);
+	g->seed = SDL_GetTicksNS();
+	const int mission = id - ids->map;
+	for (int i = PLAYERS - 1; i >= 0; i--) if (rd8(owners, (size_t)i) == 5) g->player = i;
+	for (int i = 0; i < PLAYERS && i < 16; i++) g->rescue[i] = rd8(owners, (size_t)i) == 6 || rd8(owners, (size_t)i) == 7;
+	if (mission >= 0 && mission < (int)SDL_arraysize(CAMPAIGN_ALLOWED)) {
+		g->allowed[g->player] = CAMPAIGN_ALLOWED[mission];
+		g->upgrades_allowed[g->player] = CAMPAIGN_UPGRADES[mission];
+		g->spells_allowed[g->player] = CAMPAIGN_SPELLS[mission];
+	}
+	g->race = race;
+	load_unit_data(pud_chunk(f, "UDTA"));
+	load_upgrade_data(pud_chunk(f, "UGRD"));
+	for (int i = 0; i < PLAYERS; i++) if (rd8(owners, (size_t)i) == 4) load_computer(i, (int)rd8(types, (size_t)i), (int)rd8(sides, (size_t)i) & 1);
+
+	for (size_t p = 0; p + 8 <= units.size; p += 8) {
+		const int x = (int)rd16(units, p), y = (int)rd16(units, p + 2), type = (int)rd8(units, p + 4), owner = (int)rd8(units, p + 5) & 15;
+		if (!on_map(x, y)) continue;
+		const int i = add_unit(type, owner, x, y);
+		if (i >= 0 && (type == UNIT_MINE || type == UNIT_PATCH || is_platform(type))) g->unit[i].value = (int)rd16(units, p + 6) * 2500;
+	}
+	for (int i = 0; i < g->units; i++) {
+		if (g->unit[i].owner != g->player) continue;
+		g->army = true;
+		move_camera(g->unit[i].x * TILE - VIEW_W / 2, g->unit[i].y * TILE - VIEW_H / 2);
+		break;
+	}
+	update_sight();
+}
+
+// The narrator reads the briefing. SNDDAT.WAR has the recordings of the human missions followed by those of the orcs,
+// long texts are split into two of them. They are assigned by their length, the first one has been compared with a
+// video and samples of both campaigns have been checked by ear.
+static void narrate(const int briefing) {
+	static const uint8_t first[] = { 4, 6, 8, 10, 12, 14, 15, 17, 19, 20, 21, 23, 24, 26, // humans
+		27, 28, 29, 31, 32, 33, 34, 36, 37, 38, 39, 41, 43, 45, 46 }; // orcs
+	const int k = (briefing & 1) * 14 + briefing / 2;
+	SDL_AudioStream *stream = state.audio.voices[0];
+	if (!stream || state.sound.mute || briefing < 0 || briefing >= 28 || first[k + 1] > state.data[ARC_SPEECH].count) return;
+	for (int id = first[k]; id < first[k + 1]; id++) {
+		const blob_t b = res(ARC_SPEECH, id);
+		SDL_AudioSpec spec;
+		uint8_t *data;
+		uint32_t length;
+		if (b.size < 44 || memcmp(b.data, "RIFF", 4) || !SDL_LoadWAV_IO(SDL_IOFromConstMem(b.data, b.size), true, &spec, &data, &length)) return;
+		if (id == first[k]) SDL_SetAudioStreamFormat(stream, &spec, nullptr); // all parts have the same format
+		SDL_PutAudioStreamData(stream, data, (int)length);
+		SDL_free(data);
+	}
+	SDL_FlushAudioStream(stream);
+}
+
+static void open_briefing(const int race) {
+	state.game.race = race;
+	hush(); // the sound of an act ends here
+	set_screen(SCREEN_BRIEFING);
+	narrate(state.mission * 2 + race);
+	add_button(456, 448, 106, 28, ids->full ? "w\x04W\x01""eiter" : "c\x04""C\x01ontinue", ACT_PLAY, true);
+}
+
+// the maps of both races follow each other in the order of the campaign
+static int mission_map(const int race) { return ids->map + state.mission * 2 + race; }
+
+// the campaigns have four acts, the first screen of each one shows a map
+static int act_of(const int mission) { return mission < 4 ? 0 : mission < 7 ? 1 : mission < 11 ? 2 : 3; }
+
+static void open_mission(const int race) {
+	state.game.race = race;
+	if (ids->full && (!state.mission || act_of(state.mission) != act_of(state.mission - 1))) {
+		set_screen(SCREEN_ACT);
+		play_wave(0, ARC_MAIN, SFX_ACT + race);
+	} else open_briefing(race);
+}
+
+static void draw_act(void) {
+	const int race = state.game.race, act = act_of(state.mission), t = state.ui.ticks;
+	const int image = REZ_ACT + act * 2 + race;
+	set_palette(res(ARC_REZ, REZ_ACT_PAL + race));
+	// the title is white on black at first, then the map appears and the title gets dark
+	const int light = t < ACT_FADE_IN ? t * 256 / ACT_FADE_IN : t < ACT_FADE_OUT ? 256 : SDL_max(0, (ACT_END - t) * 256 / (ACT_END - ACT_FADE_OUT));
+	const int dark = SDL_min(t, ACT_FADE_IN) * 256 / ACT_FADE_IN, text = t < ACT_FADE_OUT ? 256 : light;
+	const blob_t b = res(ARC_REZ, image);
+	bool used[256] = {};
+	for (size_t i = 4; i < b.size; i++) used[b.data[i]] = true;
+	for (int i = 255, n = 0; i > 0 && n < 2; i--) if (!used[i]) state.act_colors[n++] = i;
+	for (int i = 0; i < 256; i++) {
+		uint32_t c = 0;
+		for (int k = 24; k >= 8; k -= 8) c |= (((state.video.palette[i] >> k) & 255) * (uint32_t)light / 256) << k;
+		state.video.palette[i] = c | 255;
+	}
+	static const int white[3] = { 252, 252, 252 }, blue[3] = { 40, 20, 92 };
+	uint32_t color = 0;
+	for (int k = 0; k < 3; k++) color = color << 8 | (uint32_t)((white[k] + (blue[k] - white[k]) * dark / 256) * text / 256);
+	state.video.palette[state.act_colors[0]] = color << 8 | 255;
+	state.video.palette[state.act_colors[1]] = 255;
+	draw_image(ARC_REZ, image, 0, 0);
+
+	// "Erster Akt" and the name below it, which has one or two lines
+	const char *number = game_text(STR_ACTS, race * 8 + act * 2), *name = game_text(STR_ACTS, race * 8 + act * 2 + 1);
+	const int large = ids->font - 2, medium = ids->font - 1;
+	draw_text(medium, 320 - text_width(medium, number) / 2, 160, number, TEXT_ACT);
+	char lines[2][64] = {};
+	const char *next = SDL_strchr(name, '\n');
+	SDL_strlcpy(lines[0], name, next ? SDL_min((size_t)(next - name) + 1, sizeof(lines[0])) : sizeof(lines[0]));
+	if (next) SDL_strlcpy(lines[1], next + 1, sizeof(lines[1]));
+	const int x = 320 - SDL_max(text_width(large, lines[0]), text_width(large, lines[1])) / 2;
+	for (int i = 0; i < 2; i++) draw_text(large, x, 219 + i * 56, lines[i], TEXT_ACT);
+}
+
+static void open_dialog(int dialog);
+static void ask(int question);
+
+static void open_multiplayer(void);
+static void open_custom(void);
+static void start_custom(void);
+static void net_close(void);
+
+static void menu_action(const int action) {
+	if (state.net.active && (action == ACT_QUIT || action == ACT_SURRENDER || action == ACT_RESTART || action == ACT_EXIT)) {
+		net_close();
+		if (action != ACT_EXIT) { open_menu(SCREEN_MENU); return; }
+	}
+	switch (action) {
+		case ACT_SINGLE: open_menu(SCREEN_SINGLE); break;
+		case ACT_MULTIPLAYER: open_multiplayer(); break;
+		case ACT_CUSTOM: open_custom(); break;
+		case ACT_CAMPAIGN: open_menu(SCREEN_CAMPAIGN); break;
+		case ACT_REPLAY: play_video(0); break;
+		case ACT_EXIT: state.core.running = false; break;
+		case ACT_HUMAN: state.mission = 0; open_mission(0); break;
+		case ACT_ORC: state.mission = 0; open_mission(1); break;
+		case ACT_BACK: open_menu(state.ui.screen == SCREEN_CAMPAIGN ? SCREEN_SINGLE : SCREEN_MENU); break;
+		case ACT_PLAY: {
+			state.net.custom = false;
+			const int race = state.game.race;
+			start_map(mission_map(race), race);
+			set_screen(SCREEN_GAME);
+			if (ids->full && state.settings.tips) open_dialog(DIALOG_TIPS);
+			break;
+		}
+		case ACT_RESUME: state.game.dialog = DIALOG_NONE; state.ui.count = state.ui.controls = 0; state.ui.held = -1; break;
+		case ACT_QUIT: open_menu(SCREEN_MENU); break;
+		case ACT_GAME_MENU: open_dialog(DIALOG_MENU); break;
+		case ACT_END_MENU: open_dialog(DIALOG_END); break;
+		case ACT_HELP: open_dialog(DIALOG_HELP); break;
+		case ACT_OPTIONS: open_dialog(DIALOG_OPTIONS); break;
+		case ACT_SOUND: state.before = state.settings; open_dialog(DIALOG_SOUND); break;
+		case ACT_SPEED: state.before = state.settings; open_dialog(DIALOG_SPEED); break;
+		case ACT_PREFS: state.before = state.settings; open_dialog(DIALOG_PREFS); break;
+		case ACT_TIPS: open_dialog(DIALOG_TIPS); break;
+		case ACT_OBJECTIVES: open_dialog(DIALOG_OBJECTIVES); break;
+		case ACT_CANCEL: state.settings = state.before; apply_settings(); open_dialog(DIALOG_OPTIONS); break;
+		case ACT_OK:
+			save_settings();
+			if (state.game.dialog == DIALOG_TIPS) menu_action(ACT_RESUME);
+			else open_dialog(DIALOG_OPTIONS);
+			break;
+		case ACT_NEXT_TIP: {
+			const int count = (int)rd16(res(ARC_STR, STR_TIPS), 0) - 1; // the last entry is empty
+			state.settings.tip = (uint8_t)((state.settings.tip + 1) % SDL_max(count, 1));
+			open_dialog(DIALOG_TIPS);
+			break;
+		}
+		case ACT_ASK_RESTART: ask(STR_ASK_RESTART); break;
+		case ACT_ASK_SURRENDER: ask(STR_ASK_SURRENDER); break;
+		case ACT_ASK_QUIT: ask(STR_ASK_QUIT); break;
+		case ACT_ASK_EXIT: ask(STR_ASK_EXIT); break;
+		case ACT_RESTART: {
+			if (state.net.custom) { start_custom(); break; }
+			const int race = state.game.race;
+			start_map(mission_map(race), race);
+			set_screen(SCREEN_GAME);
+			if (ids->full && state.settings.tips) open_dialog(DIALOG_TIPS);
+			break;
+		}
+		case ACT_SURRENDER: open_dialog(DIALOG_DEFEAT); break;
+	}
+}
+
+// return the button below the mouse
+static int hovered_button(void) {
+	for (int i = 0; i < state.ui.count; i++) {
+		const button_t *b = &state.ui.button[i];
+		if (b->enabled && state.input.x >= b->x && state.input.y >= b->y && state.input.x < b->x + b->w && state.input.y < b->y + b->h) return i;
+	}
+	return -1;
+}
+
+// the frames of the buttons depend on their width, inside of the game their text looks like all other text there
+static void draw_buttons(const int style) {
+	const bool game = state.ui.screen == SCREEN_GAME;
+	const int hover = hovered_button();
+	for (int i = 0; i < state.ui.count; i++) {
+		const button_t *b = &state.ui.button[i];
+		const bool down = i == hover && i == state.ui.pressed;
+		draw_widget(style, (b->w < 164 ? 9 : 15) + (!b->enabled ? 0 : down ? 2 : 1), b->x, b->y);
+		if (i == hover || (game && b->preferred)) draw_rect(b->x, b->y, b->w, b->h, find_color(252, 216, 0));
+		draw_text(ids->font, b->x + (b->w - text_width(ids->font, b->text)) / 2 + down, b->y + 7 + down, b->text, i == hover || !b->enabled ? TEXT_WHITE : game ? TEXT_GAME : TEXT_YELLOW);
+	}
+}
+
+// the videos are shown with doubled pixels in the middle of the screen
+static void draw_video(void) {
+	const smk_t *m = &state.smk;
+	if (!m->image) return;
+	for (int i = 0; i < 256; i++) state.video.palette[i] = (uint32_t)m->palette[i][0] << 24 | (uint32_t)m->palette[i][1] << 16 | (uint32_t)m->palette[i][2] << 8 | 255;
+	const int zoom = m->width * 2 <= VIDEO_WIDTH && m->height * 2 <= VIDEO_HEIGHT ? 2 : 1;
+	const int left = (VIDEO_WIDTH - m->width * zoom) / 2, top = (VIDEO_HEIGHT - m->height * zoom) / 2;
+	memset(state.video.screen, 0, sizeof(state.video.screen));
+	for (int y = 0; y < m->height * zoom; y++) for (int x = 0; x < m->width * zoom; x++) pset(left + x, top + y, m->image[(y / zoom) * m->width + x / zoom]);
+}
+
+// draw a text with line breaks which is wrapped to a width, returns the height
+// break a text into lines
+static void draw_wrapped(const int font, const int style, const int x, int y, const int width, const int pitch, const char *text) {
+	while (*text) {
+		char line[256];
+		int length = 0, space = 0;
+		while (text[length] && text[length] != '\n' && length < 255) {
+			line[length] = text[length]; line[length + 1] = 0;
+			if (text[length] != ' ' && text_width(font, line) > width && space) { length = space; break; } // spaces at the end do not count
+			if (text[length] == ' ') space = length;
+			length++;
+		}
+		memcpy(line, text, (size_t)length); line[length] = 0;
+		draw_text(font, x, y, line, style);
+		text += length;
+		if (*text == ' ' || *text == '\n') text++;
+		y += length ? pitch : pitch + 1; // empty lines are a bit higher
+	}
+}
+
+// darken an area of the picture
+static void shade_rect(const int x, const int y, const int w, const int h) {
+	uint8_t darker[256];
+	for (int i = 0; i < 256; i++) {
+		const uint32_t c = state.video.palette[i];
+		darker[i] = (uint8_t)find_color((int)(c >> 24) * 2 / 5, (int)((c >> 16) & 255) * 2 / 5, (int)((c >> 8) & 255) * 2 / 5);
+	}
+	for (int v = y; v < y + h; v++) for (int u = x; u < x + w; u++) pset(u, v, darker[state.video.screen[v * VIDEO_WIDTH + u]]);
+}
+
+static void draw_briefing(void) {
+	const int race = state.game.race;
+	set_palette(race ? res(ARC_MAIN, ids->book_orc_pal) : res(ARC_REZ, ids->book_pal));
+	if (race) draw_image(ARC_MAIN, ids->book_orc, 0, 0);
+	else draw_image(ARC_REZ, ids->book, 0, 0);
+	const bool shareware = !ids->full;
+	const char *title = game_text(ids->missions, ids->mission_title + state.mission * 2 + race);
+	// the positions are those of the layouts for both races
+	draw_text(ids->font, (race ? 424 : 252) - text_width(ids->font, title) / 2, 28, title, TEXT_BOOK);
+	// the text moves upwards through a small window until it is gone
+	set_clip(0, 80, VIDEO_WIDTH, 174);
+	draw_wrapped(ids->font, TEXT_BOOK, race ? 264 : 72, 254 - state.ui.ticks * 3 / 5, 320, 29, game_text((shareware ? STR_SHAREWARE_BRIEFING : ids->briefing) + state.mission * 2 + race, 0));
+	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+	shade_rect(368, 302, 258, 139);
+	draw_text(ids->font, 372, 306, localized(STR_DISPATCH, 2, "Objectives:"), TEXT_BOOK);
+	draw_wrapped(ids->font, TEXT_BOOK, 372, 330, 252, 20, game_text(ids->missions, ids->objectives + state.mission * 2 + race));
+
+	// a button made of stone with a yellow border
+	const button_t *button = &state.ui.button[0];
+	const bool down = hovered_button() == 0 && state.ui.pressed == 0;
+	draw_widget(0, down ? 2 : 1, button->x, button->y);
+	draw_rect(button->x, button->y, button->w, button->h, find_color(252, 252, 0));
+	draw_text(ids->font, button->x + (button->w - text_width(ids->font, button->text)) / 2 + down, button->y + 7 + down, button->text, TEXT_BOOK);
+}
+
+// The border of the fog lies inside of the last known tile. Every side towards an unknown tile has a flat arc,
+// two such sides form a round corner. The original draws these shapes with code, they have been measured there.
+typedef struct fog_t {
+	int edge; // depth of the arc at its ends
+	int inner; // radius of the corner towards a single unknown diagonal neighbor
+} fog_t;
+
+// is there nothing known about this tile? The outside of the map does not count.
+static bool is_unknown(const uint8_t *known, const int x, const int y) { return on_map(x, y) && !known[y * state.game.width + x]; }
+
+// which pixels of a known tile are covered?
+static void fog_tile(const uint8_t *known, const int x, const int y, const fog_t *fog, bool covered[TILE][TILE]) {
+	const bool w = is_unknown(known, x - 1, y), e = is_unknown(known, x + 1, y), n = is_unknown(known, x, y - 1), s = is_unknown(known, x, y + 1);
+	int arc[TILE];
+	for (int i = 0; i < TILE; i++) arc[i] = fog->edge + (int)SDL_lroundf(3.0f * SDL_sinf(SDL_PI_F * ((float)i + 0.5f) / TILE));
+	for (int v = 0; v < TILE; v++) for (int u = 0; u < TILE; u++) {
+		// single sides
+		bool c = (e && !n && !s && u >= arc[v]) || (w && !n && !s && TILE - 1 - u >= arc[v]) ||
+			(s && !w && !e && v >= arc[u]) || (n && !w && !e && TILE - 1 - v >= arc[u]);
+		// corners, the distances are measured towards the side or corner which is unknown
+		for (int k = 0; k < 4 && !c; k++) {
+			const bool east = k & 1, south = k & 2;
+			const int du = east ? u : TILE - 1 - u, dv = south ? v : TILE - 1 - v;
+			const bool side_x = east ? e : w, side_y = south ? s : n;
+			if (side_x && side_y) { // a quarter circle which continues the arcs of the sides
+				const int d = du * du + dv * dv;
+				const float radius = (float)fog->edge + (d ? 6.0f * (float)(du * dv) / (float)d : 0.0f);
+				c = (float)d >= radius * radius;
+			}
+			else if (!side_x && !side_y && is_unknown(known, x + (east ? 1 : -1), y + (south ? 1 : -1))) {
+				const int iu = TILE - 1 - du, iv = TILE - 1 - dv;
+				c = iu * iu + iv * iv < fog->inner * fog->inner;
+			}
+		}
+		covered[v][u] = c;
+	}
+}
+
+// unexplored parts are black, the ones which cannot be seen are darkened with a pattern
+static void draw_fog(void) {
+	static const fog_t black = { 24, 8 }, shade = { 18, 15 };
+	auto g = &state.game;
+	bool dark[TILE][TILE], dim[TILE][TILE];
+	for (int y = g->cam_y / TILE; y <= (g->cam_y + VIEW_H - 1) / TILE && y < g->height; y++) {
+		for (int x = g->cam_x / TILE; x <= (g->cam_x + VIEW_W - 1) / TILE && x < g->width; x++) {
+			const int at = y * g->width + x, left = VIEW_X + x * TILE - g->cam_x, top = VIEW_Y + y * TILE - g->cam_y;
+			if (!g->explored[at]) { fill_rect(left, top, TILE, TILE, 0); continue; }
+			fog_tile(g->explored, x, y, &black, dark);
+			if (g->visible[at]) fog_tile(g->visible, x, y, &shade, dim);
+			else memset(dim, 1, sizeof(dim));
+			for (int v = 0; v < TILE; v++) for (int u = 0; u < TILE; u++) {
+				if (dark[v][u] || (dim[v][u] && ((left + u + top + v) & 1))) pset(left + u, top + v, 0);
+			}
+		}
+	}
+}
+
+// the scripts select a row, the sprites have five directions and the others are mirrored
+static void unit_frame(const unit_t *u, int *frame, bool *flip) {
+	*flip = u->dir > 4;
+	*frame = u->frame + (u->dir > 4 ? 8 - u->dir : u->dir);
+}
+
+// check if a unit can be seen by the player, buildings stay visible on explored ground
+static bool is_shown(const unit_t *u) {
+	const auto g = &state.game;
+	if (!u->used || u->hidden) return false;
+	if (u->owner == g->player) return true;
+	const int size = unit_info(u)->size;
+	for (int y = u->y; y < u->y + size; y++) for (int x = u->x; x < u->x + size; x++) {
+		if (on_map(x, y) && (is_building(u->type) ? g->explored : g->visible)[y * g->width + x]) return true;
+	}
+	return false;
+}
+
+static bool is_selected(const int i) {
+	for (int k = 0; k < state.game.selected; k++) if (state.game.select[k] == i) return true;
+	return false;
+}
+
+// a tanker is inside of the platform to take oil
+static bool is_loading(const int platform) {
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u->used && u->hidden && u->order == ORDER_HARVEST && u->mine == platform) return true;
+	}
+	return false;
+}
+
+static void draw_unit(const int i) {
+	auto g = &state.game;
+	const unit_t *u = &g->unit[i];
+	const info_t *type = unit_info(u);
+	const int size = type->size * TILE, x = VIEW_X + u->x * TILE + u->ox - g->cam_x, y = VIEW_Y + u->y * TILE + u->oy - g->cam_y;
+	if (x < VIEW_X - 128 || y < VIEW_Y - 128 || x > VIEW_X + VIEW_W + 64 || y > VIEW_Y + VIEW_H + 64) return;
+	int sprite = unit_sprite(type), frame = 0;
+	bool flip = false;
+	if (u->built) { // first a building site, then a half finished building, at the water only the latter
+		const bool water = is_shipyard(u->type) || is_refinery(u->type) || is_platform(u->type) || (u->type & ~1) == UNIT_FOUNDRY;
+		if (u->timer >= build_ticks(type) / 2) frame = 1;
+		else if (!water) sprite = ids->site;
+		else if (ids->full) sprite = is_platform(u->type) ? RES_SITE_PLATFORM : is_shipyard(u->type) ? RES_SITE_SHIPYARD : RES_SITE_WORKS;
+		else frame = 1;
+	} else if (is_platform(u->type) && is_loading(i)) {
+		frame = 2; // a tanker lies inside
+	} else if (!is_building(u->type)) {
+		unit_frame(u, &frame, &flip);
+		if (u->carry && !u->working && !u->dying && is_tanker(u->type)) sprite = RES_TANKER_LOADED + (u->type & 1);
+		else if (u->carry && !u->working && !u->dying) sprite = (u->carry == CARRY_GOLD ? RES_CARRY_GOLD : RES_CARRY_LUMBER) + (u->type == UNIT_PEON);
+	}
+	const blob_t b = res(ARC_MAIN, sprite);
+	const int w = (int)rd16(b, 2), h = (int)rd16(b, 4); // units are bigger than their tile
+	// ships which lie still rock on the waves, only their picture moves
+	const int rock = is_naval(u->type) && !u->dying && !u->ox && !u->oy ? (int)((SDL_GetTicks() / ROCK_TIME + (uint64_t)i) & 1) : 0;
+	if (is_flyer(u->type) && !u->dying) draw_sprite(ids->arrow + 14, 0, x, y + SHADOW_DEPTH, false, u->color);
+	draw_sprite(sprite, frame, x + (size - w) / 2, y + (size - h) / 2 - rock, flip, u->color);
+	const bool flash = g->target_ticks && g->target == i && (g->target_ticks - 1) / FLASH_TICKS != 1;
+	if (is_selected(i) || flash) { // green for the own units, yellow for the neutral gold mine, red for enemies
+		const bool own = u->owner == g->player, neutral = u->owner == NEUTRAL;
+		const int box = type->box * TILE; // ships are bigger than their tile
+		draw_rect(x + (size - box) / 2, y + (size - box) / 2, box, box, find_color(own ? 0 : 252, own || neutral ? 252 : 0, 0));
+	}
+}
+
+// the lower edge of a unit on the map, in pixels
+static int depth(const unit_t *u) { return (u->y + unit_info(u)->size) * TILE + u->oy; }
+
+// the southern one covers the northern one, buildings come first inside of a row
+static int compare_units(const void *a, const void *b) {
+	const int i = *(const int *)a, k = *(const int *)b;
+	const unit_t *u = &state.game.unit[i], *v = &state.game.unit[k];
+	if (is_flyer(u->type) != is_flyer(v->type)) return is_flyer(u->type) ? 1 : -1;
+	if (depth(u) != depth(v)) return depth(u) - depth(v);
+	if (is_building(u->type) != is_building(v->type)) return is_building(u->type) ? -1 : 1;
+	return i - k;
+}
+
+static void draw_units(void) {
+	auto g = &state.game;
+	static int order[UNITS_MAX];
+	int count = 0;
+	for (int i = 0; i < g->units; i++) { // the dead lie below everything else
+		if (!is_shown(&g->unit[i])) continue;
+		if (g->unit[i].dying || g->unit[i].type == UNIT_CIRCLE) draw_unit(i);
+		else order[count++] = i;
+	}
+	SDL_qsort(order, (size_t)count, sizeof(order[0]), compare_units);
+	for (int i = 0; i < count; i++) draw_unit(order[i]);
+}
+
+static void draw_missiles(void) {
+	auto g = &state.game;
+	for (int i = 0; i < MISSILES_MAX; i++) {
+		const missile_t *m = &g->missile[i];
+		if (!m->used) continue;
+		const int tx = (int)m->x / TILE, ty = (int)m->y / TILE;
+		if (!on_map(tx, ty) || !g->visible[ty * g->width + tx]) continue;
+		float x, y;
+		missile_goal(m, &x, &y);
+		const int dir = (int)SDL_roundf(SDL_atan2f(x - m->x, m->y - y) * 4 / SDL_PI_F) & 7; // 0 is north, clockwise
+		int frame = dir > 4 ? 8 - dir : dir;
+		const int id = missile_sprite(m->from.type);
+		const blob_t b = res(ARC_MAIN, id);
+		if (id == ids->axe) frame += 5 * (m->age / 2 % 3); // it spins
+		const bool round = id == ids->ball || rd16(b, 0) < 5; // looks the same from all sides
+		if (round) frame = 0;
+		draw_sprite(id, frame, VIEW_X + (int)m->x - g->cam_x - (int)rd16(b, 2) / 2, VIEW_Y + (int)m->y - g->cam_y - (int)rd16(b, 4) / 2, dir > 4 && !round, m->from.owner);
+	}
+}
+
+// every other pixel of the rectangle gets the color, the picture below stays visible
+static void dither_rect(const int x, const int y, const int w, const int h, const int color) {
+	for (int v = y; v < y + h; v++) for (int u = x + ((x + v) & 1); u < x + w; u += 2) pset(u, v, color);
+}
+
+// the shadow of the building with green tiles where it fits and red ones where it does not
+static void draw_placement(const int px, const int py) {
+	auto g = &state.game;
+	const info_t *type = info(g->place);
+	const int size = type->size, x = VIEW_X + px * TILE - g->cam_x, y = VIEW_Y + py * TILE - g->cam_y;
+	for (int i = 0; i < g->units; i++) { // the other buildings show their ground
+		const unit_t *u = &g->unit[i];
+		if (!is_building(u->type) || !is_shown(u)) continue;
+		const int s = unit_info(u)->size * TILE;
+		draw_rect(VIEW_X + u->x * TILE - g->cam_x, VIEW_Y + u->y * TILE - g->cam_y, s, s, find_color(252, 252, 252));
+	}
+	const int sprite = unit_sprite(type);
+	const blob_t b = res(ARC_MAIN, sprite);
+	draw_sprite(sprite, 0, x + (size * TILE - (int)rd16(b, 2)) / 2, y + (size * TILE - (int)rd16(b, 4)) / 2, false, g->unit[g->select[0]].color);
+	const bool all = can_build(g->place, px, py, g->select[0]);
+	const int patch = is_platform(g->place) ? patch_at(px, py) : -1;
+	bool tiles = true; // if every single tile fits then something else is wrong with the whole place
+	for (int v = 0; v < size; v++) for (int u = 0; u < size; u++) tiles &= fits_tile(g->place, px + u, py + v, g->select[0], patch);
+	for (int v = 0; v < size; v++) for (int u = 0; u < size; u++) {
+		const bool ok = all || (!tiles && fits_tile(g->place, px + u, py + v, g->select[0], patch));
+		dither_rect(x + u * TILE, y + v * TILE, TILE, TILE, ok ? find_color(61, 130, 8) : find_color(182, 57, 57));
+	}
+}
+
+static void draw_map(void) {
+	auto g = &state.game;
+	set_clip(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
+	fill_rect(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 0);
+	uint8_t pixels[TILE * TILE];
+	for (int y = g->cam_y / TILE; y <= (g->cam_y + VIEW_H - 1) / TILE && y < g->height; y++) {
+		for (int x = g->cam_x / TILE; x <= (g->cam_x + VIEW_W - 1) / TILE && x < g->width; x++) {
+			mega_pixels(g->look[y * g->width + x], pixels);
+			draw_pixels(pixels, TILE, TILE, VIEW_X + x * TILE - g->cam_x, VIEW_Y + y * TILE - g->cam_y, -1);
+		}
+	}
+	draw_units();
+	draw_missiles();
+	draw_fog();
+
+	// the building which is going to be placed
+	const int mx = (state.input.x - VIEW_X + g->cam_x) / TILE, my = (state.input.y - VIEW_Y + g->cam_y) / TILE;
+	if (g->place && g->selected) {
+		int px = mx, py = my;
+		place_position(g->place, &px, &py);
+		draw_placement(px, py);
+	}
+	// the mark of the last order
+	if (g->mark_ticks) { // the cross is put together, stays for a moment and falls apart
+		static const uint8_t frames[MARK_TICKS] = { 0, 1, 2, 3, 3, 3, 3, 3, 3, 2, 1, 0, 0 };
+		draw_sprite(ids->order_mark, frames[MARK_TICKS - g->mark_ticks], VIEW_X + g->mark_x - g->cam_x - TILE / 2, VIEW_Y + g->mark_y - g->cam_y - TILE / 2, false, g->player);
+	}
+	if (state.input.dragging) {
+		const int x = SDL_min(state.input.x, state.input.drag_x), y = SDL_min(state.input.y, state.input.drag_y);
+		draw_rect(x, y, abs(state.input.x - state.input.drag_x) + 1, abs(state.input.y - state.input.drag_y) + 1, find_color(0, 252, 0));
+	}
+	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+}
+
+// the minimap of the original leaves out the tiles at the border of the unexplored land
+static bool on_minimap(const int x, const int y) {
+	for (int v = y - 1; v <= y + 1; v++) for (int u = x - 1; u <= x + 1; u++) {
+		if (on_map(u, v) && !state.game.explored[v * state.game.width + u]) return false;
+	}
+	return true;
+}
+
+static void draw_minimap(void) {
+	auto g = &state.game;
+	const int side = g->width > g->height ? g->width : g->height;
+	// every point of the minimap shows its own pixel of the terrain, the same one as in the original
+	for (int y = 0; y < MINI_SIZE; y++) for (int x = 0; x < MINI_SIZE; x++) {
+		const int px = x * side * TILE / MINI_SIZE, py = y * side * TILE / MINI_SIZE, tx = px / TILE, ty = py / TILE;
+		int color = 0;
+		if (state.settings.terrain && on_map(tx, ty) && on_minimap(tx, ty) && (g->visible[ty * g->width + tx] || !((x + y) & 1))) {
+			color = mega_pixel(g->look[ty * g->width + tx], (px + MINI_SAMPLE_X) % TILE, (py + MINI_SAMPLE_Y) % TILE);
+		}
+		pset(MINI_X + x, MINI_Y + y, color);
+	}
+	const int white = find_color(252, 252, 252), green = find_color(0, 252, 0), yellow = find_color(252, 252, 0);
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!is_shown(u) || u->dying || u->type == UNIT_CIRCLE || u->type == UNIT_PATCH) continue;
+		const int size = unit_info(u)->size * MINI_SIZE / side;
+		const int color = u->owner == g->player ? green : u->owner == NEUTRAL ? yellow : PLAYER_COLOR + (u->owner & 7) * 4;
+		fill_rect(MINI_X + u->x * MINI_SIZE / side, MINI_Y + u->y * MINI_SIZE / side, size, size, color);
+	}
+	draw_rect(MINI_X + g->cam_x * MINI_SIZE / (side * TILE), MINI_Y + g->cam_y * MINI_SIZE / (side * TILE), VIEW_W * MINI_SIZE / (side * TILE), VIEW_H * MINI_SIZE / (side * TILE), white);
+}
+
+// an icon inside of its frame, one pixel of the background stays visible inside of the black border
+static void draw_icon(const int icon, const int x, const int y) {
+	const int black = find_color(0, 0, 0), white = find_color(252, 252, 252), grey = find_color(130, 130, 130);
+	fill_rect(x - 4, y - 4, 54, 2, black); fill_rect(x - 4, y + 40, 54, 2, black);
+	fill_rect(x - 4, y - 4, 2, 46, black); fill_rect(x + 48, y - 4, 2, 46, black);
+	fill_rect(x - 1, y - 1, 47, 1, white); fill_rect(x - 1, y - 1, 1, 39, white);
+	fill_rect(x + 46, y - 1, 2, 41, grey); fill_rect(x - 1, y + 38, 49, 2, grey);
+	// the icons of the forest, winter and wasteland follow each other
+	const int era = state.game.era;
+	draw_sprite(ids->icons + (!ids->full || era == 1 ? 0 : era == 2 ? 1 : -1), icon, x, y, false, state.game.player);
+}
+
+// the health bar belongs to the icon above it
+static void draw_health(const unit_t *u, const int x, const int y) {
+	const int max = unit_info(u)->hp;
+	const int color = u->hp * 4 >= max * 3 ? find_color(52, 112, 4) : u->hp * 2 >= max ? find_color(252, 252, 0) : find_color(252, 0, 0);
+	fill_rect(x - 4, y + 40, 54, 9, find_color(0, 0, 0));
+	fill_rect(x - 2, y + 42, 50, 5, find_color(52, 52, 52));
+	if (max > 0) fill_rect(x - 2, y + 42, 50 * SDL_clamp(u->hp, 0, max) / max, 5, color);
+}
+
+// the frame around the information about one unit
+static void draw_info_box(void) {
+	const int black = find_color(0, 0, 0), light = find_color(206, 206, 206), grey = find_color(130, 130, 130);
+	fill_rect(5, 165, 166, 2, black); fill_rect(5, 332, 166, 2, black);
+	fill_rect(5, 165, 2, 169, black); fill_rect(169, 165, 2, 169, black);
+	fill_rect(7, 167, 162, 2, light); fill_rect(7, 167, 2, 165, light);
+	fill_rect(167, 169, 2, 163, grey); fill_rect(9, 330, 160, 2, grey);
+}
+
+// the progress of a construction or training
+static void draw_progress(const int part, const int total) {
+	const int black = find_color(0, 0, 0), gold = find_color(140, 100, 8);
+	fill_rect(9, 310, 158, 20, black);
+	fill_rect(10, 311, 156, 18, gold);
+	fill_rect(11, 312, 154, 16, black);
+	fill_rect(12, 313, 152, 7, find_color(40, 40, 40));
+	fill_rect(12, 320, 152, 7, find_color(76, 76, 76));
+	if (total > 0) fill_rect(12, 313, 152 * SDL_clamp(part, 0, total) / total, 14, find_color(52, 112, 4));
+	const char *label = localized(STR_UNITS, 382, "% Complete");
+	draw_text((ids->font + 1), (VIEW_X - text_width((ids->font + 1), label)) / 2 - 1, 313, label, TEXT_GAME);
+}
+
+// a line of the statistics, the colons are below each other
+static void draw_value(const int y, const char *label, const char *value) {
+	draw_text((ids->font + 1), 100 - text_width((ids->font + 1), label), y, label, TEXT_GAME);
+	draw_text((ids->font + 1), 104, y, value, TEXT_GAME);
+}
+
+// the part which comes from upgrades is marked
+static void draw_bonus(const int y, const char *label, const char *value, const int bonus) {
+	char text[48];
+	if (bonus) SDL_snprintf(text, sizeof(text), "%s\x04+%d\x01", value, bonus);
+	draw_value(y, label, bonus ? text : value);
+}
+
+// the speed which is shown, the units themselves follow their animation scripts
+static int speed_of(const int type) {
+	switch (plain_type(type) & ~1) {
+		case 4: return 5;
+		case 6: return 13;
+		case 10: return 8;
+		case 32: return 6;
+		case 38: return 7;
+		case 40: return 17;
+		case 42: return 14;
+		default: return 10;
+	}
+}
+
+static void draw_centered(const int font, const int y, const char *text) {
+	draw_text(font, (VIEW_X - text_width(font, text)) / 2, y, text, TEXT_GAME);
+}
+
+// the information about the selected units
+static void draw_info(void) {
+	auto g = &state.game;
+	if (!g->selected) return;
+	if (g->selected > 1) {
+		for (int k = 0; k < g->selected; k++) {
+			const unit_t *u = &g->unit[g->select[k]];
+			const int x = 9 + (k % 3) * 56, y = 169 + (k / 3) * 54;
+			draw_icon(unit_info(u)->icon, x, y);
+			draw_health(u, x, y);
+		}
+		return;
+	}
+	const unit_t *u = &g->unit[g->select[0]];
+	const info_t *type = unit_info(u);
+	// buildings of both races differ only by a remark which does not fit into the box
+	char name[48];
+	SDL_strlcpy(name, game_text(STR_UNITS, u->type + 1), sizeof(name));
+	char *remark = SDL_strstr(name, " (");
+	if (remark) *remark = 0;
+	const bool own = u->owner == g->player, mine = u->type == UNIT_MINE, oil = u->type == UNIT_PATCH || is_platform(u->type);
+	char text[64];
+	if (own || mine || oil) draw_info_box(); // nothing is told about the enemy
+	draw_icon(type->icon, 9, 169);
+	if (!mine && u->type != UNIT_PATCH) draw_health(u, 9, 169);
+	char *second = text_width(ids->font + 1, name) > 110 ? SDL_strstr(name, " - ") : nullptr; // too long for one line
+	if (second) {
+		*second++ = 0;
+		draw_text((ids->font + 1), 113 - text_width((ids->font + 1), name) / 2, 170, name, TEXT_GAME);
+	}
+	const char *last = second ? second : name;
+	draw_text((ids->font + 1), 113 - text_width((ids->font + 1), last) / 2, 185, last, TEXT_GAME);
+	SDL_snprintf(text, sizeof(text), "%s %d", localized(STR_UNITS, 359, "Level"), own ? level_of(u) : 1);
+	if (!is_building(u->type)) draw_text((ids->font + 1), 114 - text_width((ids->font + 1), text) / 2, 200, text, TEXT_GAME);
+	if (mine) {
+		SDL_snprintf(text, sizeof(text), "%s %d", localized(STR_UNITS, 374, "Gold Left:"), u->value);
+		draw_centered((ids->font + 1), 260, text);
+	}
+	if (oil) {
+		SDL_snprintf(text, sizeof(text), "%s %d", localized(STR_UNITS, 366, "Oil Left:"), u->value);
+		draw_centered((ids->font + 1), 260, text);
+	}
+	if (!own) return;
+	SDL_snprintf(text, sizeof(text), "%d/%d", u->hp, type->hp);
+	draw_text((ids->font + 2), 34 - text_width((ids->font + 2), text) / 2, 220, text, TEXT_GAME);
+	if (u->built) draw_progress(u->timer, build_ticks(type));
+	else if (u->train) {
+		const bool grows = is_building(u->train - 1);
+		const char *label = localized(STR_UNITS, grows ? 371 : 370, grows ? "Upgrading:" : "Training:");
+		draw_text((ids->font + 1), SDL_min(37, 107 - text_width((ids->font + 1), label)), 247, label, TEXT_GAME);
+		draw_icon(info(u->train - 1)->icon, 111, 242);
+		draw_progress(u->timer, is_building(u->train - 1) ? build_ticks(info(u->train - 1)) : train_ticks(info(u->train - 1)));
+	} else if (u->research) {
+		const bool church = (u->type & ~1) == 62;
+		const char *label = localized(STR_UNITS, church ? 373 : 371, church ? "Researching:" : "Upgrading:");
+		draw_text((ids->font + 1), SDL_min(37, 107 - text_width((ids->font + 1), label)), 247, label, TEXT_GAME);
+		draw_icon(RESEARCH[u->research - 1].icon, 111, 242);
+		draw_progress(u->timer, train_ticks(&RESEARCH[u->research - 1]));
+	} else if (is_hall(u->type)) {
+		draw_text((ids->font + 1), 14, 238, localized(STR_UNITS, 375, "Production"), TEXT_GAME);
+		draw_bonus(252, localized(STR_UNITS, 376, "Gold:"), "100", delivery(u->owner, CARRY_GOLD) - 100);
+		draw_bonus(266, localized(STR_UNITS, 377, "Lumber:"), "100", delivery(u->owner, CARRY_LUMBER) - 100);
+		draw_bonus(280, localized(STR_UNITS, 378, "Oil:"), "100", delivery(u->owner, CARRY_OIL) - 100);
+	} else if (is_mill(u->type) || is_refinery(u->type)) {
+		const bool mill = is_mill(u->type);
+		draw_text((ids->font + 1), 14, 238, localized(STR_UNITS, 375, "Production"), TEXT_GAME);
+		draw_bonus(252, mill ? localized(STR_UNITS, 377, "Lumber:") : localized(STR_UNITS, 378, "Oil:"), "100", delivery(u->owner, mill ? CARRY_LUMBER : CARRY_OIL) - 100);
+	} else if (u->type == 58 || u->type == 59) {
+		draw_text((ids->font + 1), 14, 238, localized(STR_UNITS, 367, "Food Usage"), TEXT_GAME);
+		SDL_snprintf(text, sizeof(text), "%d", food_supply(u->owner));
+		draw_value(252, localized(STR_UNITS, 368, "Grown:"), text);
+		SDL_snprintf(text, sizeof(text), "%d", food_used(u->owner));
+		draw_value(267, localized(STR_UNITS, 369, "Used:"), text);
+	} else if (!is_building(u->type)) {
+		const int low = is_worker(u->type) ? 1 : type->range > 1 ? 3 : 2; // as shown by the original
+		SDL_snprintf(text, sizeof(text), "%d", type->armor);
+		if (!is_tanker(u->type)) draw_bonus(232, localized(STR_UNITS, 360, "Armor:"), text, extra_armor(u));
+		const int strength = type->basic + type->pierce;
+		if (strength) SDL_snprintf(text, sizeof(text), "%d-%d", low, strength);
+		else SDL_strlcpy(text, "0", sizeof(text));
+		draw_bonus(247, localized(STR_UNITS, 361, "Damage:"), text, extra_damage(u));
+		SDL_snprintf(text, sizeof(text), "%d", type->range); draw_bonus(262, localized(STR_UNITS, 362, "Range:"), text, extra_range(u));
+		SDL_snprintf(text, sizeof(text), "%d", type->sight); draw_bonus(277, localized(STR_UNITS, 363, "Sight:"), text, extra_sight(u));
+		SDL_snprintf(text, sizeof(text), "%d", speed_of(u->type)); draw_value(292, localized(STR_UNITS, 364, "Speed:"), text);
+	}
+}
+
+// The names of the commands of the full version start with the hotkey and a byte for the kind of the button.
+static void add_command(const int slot, const int command, const int arg, const int icon, char key, const int entry, const char *text) {
+	if (ids->full) {
+		const char *s = game_text(STR_UNITS, entry);
+		if (*s) {
+			if (key != 27) key = (char)SDL_tolower((uint8_t)s[0]);
+			text = s + 2;
+		}
+	}
+	if (slot < COMMANDS_MAX) state.ui.command[slot] = (command_t){ .command = (uint8_t)command, .arg = (uint8_t)arg, .icon = (uint16_t)icon, .key = key, .text = text };
+}
+
+// is a unit or building part of the current mission or match
+static bool is_unlocked(int type) {
+	type = plain_type(type);
+	// the bit of a type pair in the ALOW section of a map
+	static const struct { uint8_t type, bit; } bits[] = {
+		{ 0, 0 }, { 2, 1 }, { 4, 2 }, { 6, 3 }, { 8, 4 }, { 10, 5 }, { 26, 6 }, { 30, 7 }, { 28, 8 }, { 32, 9 }, { 38, 10 },
+		{ 40, 11 }, { 42, 12 }, { 70, 15 }, { 58, 16 }, { 60, 17 }, { 76, 18 }, { 66, 19 }, { 80, 20 }, { 78, 21 }, { 84, 22 },
+		{ 68, 23 }, { 62, 24 }, { 64, 25 }, { 96, 25 }, { 98, 25 }, { 74, 26 }, { 88, 27 }, { 90, 28 }, { 82, 29 }, { 72, 30 },
+	};
+	for (int i = 0; i < (int)SDL_arraysize(bits); i++) if (bits[i].type == (type & ~1)) return state.game.allowed[state.game.player] >> bits[i].bit & 1;
+	return true;
+}
+
+// check for a finished building of the player, the types of both races follow each other
+static bool owns(const int type) { return has_building(state.game.player, type); }
+static bool owns_castle(void) { return owns(90); }
+static bool owns_keep(void) { return owns(88) || owns_castle(); }
+
+static void add_train(const int slot, const int plain, const int entry, const char *text) {
+	const int unit = promoted(state.game.player, plain);
+	if (is_unlocked(unit)) add_command(slot, COMMAND_TRAIN, unit, info(unit)->icon, 't', entry, text);
+}
+
+static void add_upgrade(const int slot, const int to, const int entry, const char *text) {
+	if (is_unlocked(to)) add_command(slot, COMMAND_UPGRADE, to, info(to)->icon, 'u', entry, text);
+}
+
+// the buttons of a finished building
+static void building_commands(const unit_t *u) {
+	const int race = state.game.race;
+	const int type = u->type & ~1;
+	for (int i = 0; i < (int)SDL_arraysize(RESEARCHES); i++) {
+		const research_t *r = &RESEARCHES[i];
+		const int id = r->house == type ? next_upgrade(state.game.player, r) : -1;
+		if (id >= 0) add_command(r->slot, COMMAND_RESEARCH, id, RESEARCH[id].icon, 'r', r->label[race], "Upgrade");
+	}
+	if (is_hall(u->type)) add_train(0, UNIT_PEASANT + race, race ? 217 : 218, race ? "Train \x04P\x01""eon" : "Train \x04P\x01""easant");
+	if (type == 74 && owns(60)) add_upgrade(1, 88 + race, 265 + race, "Upgrade to Keep");
+	if (type == 88 && owns(66) && owns(82) && owns(76)) add_upgrade(1, 90 + race, 263 + race, "Upgrade to Castle");
+	if (type == 60) {
+		add_train(0, race, race ? 230 : 231, race ? "Train \x04G\x01runt" : "Train \x04""F\x01ootman");
+		if (owns(76)) add_train(1, 8 + race, promoted(state.game.player, 8 + race) >= 18 ? 221 + race : 220 - race, "Train Archer");
+		if (owns(76) && owns(82)) add_train(2, 4 + race, 232 + race, "Build Ballista");
+		if (owns(66)) add_train(3, 6 + race, promoted(state.game.player, 6 + race) >= 12 ? 225 + race : 223 + race, "Train Knight");
+	}
+	if (is_shipyard(u->type)) {
+		add_train(0, UNIT_TANKER + race, 234, "Build \x04O\x01il Tanker");
+		add_train(1, UNIT_DESTROYER + race, 235, "Build \x04""D\x01""estroyer");
+		if (owns(78)) add_train(2, UNIT_TRANSPORT + race, 236, "Build Transport");
+		if (owns(78)) add_train(3, 32 + race, 237 + race, "Build Battleship");
+		if (owns(68)) add_train(4, 38 + race, 239 + race, "Build Submarine");
+	}
+	if (type == 64 && owns(76)) add_upgrade(0, 96 + race, 267, "Upgrade to Guard Tower");
+	if (type == 64 && owns(82)) add_upgrade(1, 98 + race, 268, "Upgrade to Cannon Tower");
+	if (type == 68) add_train(0, 40 + race, 242 - race, "Build Flying Machine");
+	if (type == 70) add_train(0, 42 + race, 243 + race, "Train Gryphon Rider");
+	if (type == 80) add_train(0, 10 + race, 229 - 2 * race, "Train Mage");
+}
+
+// the advanced buildings, their types with the requirement
+// returns their number, without add it only counts them
+static int advanced_commands(const bool add) {
+	const int race = state.game.race;
+	const struct { bool allowed; int type, entry; const char *text; } list[] = {
+		{ owns(76), UNIT_SHIPYARD, 261, "Build S\x04h\x01ipyard" },
+		{ owns(UNIT_SHIPYARD), UNIT_REFINERY, 258, "Build Oil \x04R\x01""efinery" },
+		{ owns(UNIT_SHIPYARD), 78, 259, "Build Foundry" },
+		{ owns_keep(), 66, 249 + race, "Build Stables" },
+		{ owns_keep(), 68, 269 + race, "Build Inventor" },
+		{ owns_castle(), 62, 252 + race, "Build Church" },
+		{ owns_castle(), 70, 271 + race, "Build Aviary" },
+		{ owns_castle(), 80, 273 + race, "Build Mage Tower" },
+	};
+	int count = 0;
+	for (int i = 0; i < (int)SDL_arraysize(list); i++) {
+		const int type = list[i].type + race;
+		if (!list[i].allowed || !is_unlocked(type)) continue;
+		count++;
+		if (add) add_command(i, COMMAND_PLACE, type, info(type)->icon, 'x', list[i].entry, list[i].text);
+	}
+	return count;
+}
+
+// The buttons show the weapons and the armor of the last upgrade. The shield is shown for all but the workers, even
+// for those whose armor does not get better.
+static int stop_icon(const unit_t *u) {
+	const int orc = u->type & 1;
+	if (is_naval(u->type)) return (orc ? 150 : 153) + steps_of(u->owner, UP_HULLS);
+	return (orc ? 167 : 164) + (is_worker(u->type) ? 0 : steps_of(u->owner, UP_SHIELDS));
+}
+
+static int attack_icon(const unit_t *u) {
+	const int orc = u->type & 1, steps = weapon_steps(u);
+	switch (weapon_kind(u->type)) {
+		case UP_CANNONS: return (orc ? 147 : 144) + steps;
+		case UP_ARROWS: return (orc ? 127 : 124) + steps;
+		case UP_SIEGE: return (orc ? 138 : 140) + (steps > 1); // there are only two pictures
+		default: return (orc ? 119 : 116) + steps;
+	}
+}
+
+// the buttons below the information depend on the selection
+static void update_commands(void) {
+	auto g = &state.game;
+	memset(state.ui.command, 0, sizeof(state.ui.command));
+	if (!g->selected) return;
+	const unit_t *u = &g->unit[g->select[0]];
+	if (u->owner != g->player || is_inert(u->type)) return;
+	const int race = g->race;
+	if (g->place || g->targeting) { add_command(8, COMMAND_CANCEL, 0, 91, 27, 355, "Cancel"); return; }
+	if (is_building(u->type)) {
+		if (u->built || u->train || u->research) {
+			const bool training = u->train && !is_building(u->train - 1);
+			add_command(8, COMMAND_CANCEL, 0, 91, 27, u->built ? 356 : training ? 357 : 358, u->built ? "Cancel Construction" : training ? "Cancel Training" : "Cancel Upgrade");
+			return;
+		}
+		building_commands(u);
+		return;
+	}
+	if (is_naval(u->type)) { // ships of the same kind share their commands
+		add_command(0, COMMAND_MOVE, 0, 157 - race, 'm', 340, "\x04M\x01ove");
+		add_command(1, COMMAND_STOP, 0, stop_icon(u), 's', 341, "\x04S\x01top");
+		if (is_transport(u->type)) { add_command(2, COMMAND_UNLOAD, 0, 162 + race, 'u', 353, "\x04U\x01nload"); return; }
+		if (!is_tanker(u->type)) { add_command(2, COMMAND_ATTACK, 0, attack_icon(u), 'a', 342, "\x04""A\x01ttack"); return; }
+		if (!u->carry) add_command(3, COMMAND_PLACE, UNIT_PLATFORM + race, 54 + race, 'b', 257, "\x04""B\x01uild Oil Platform");
+		add_command(4, u->carry ? COMMAND_RETURN : COMMAND_HARVEST, 0, (u->carry ? 158 : 160) + race, u->carry ? 'g' : 'h', u->carry ? 349 : 345, u->carry ? "Return with \x04G\x01oods" : "\x04H\x01""aul Oil");
+		return;
+	}
+	bool workers = true, carrying = false;
+	for (int k = 0; k < g->selected; k++) { workers &= is_worker(g->unit[g->select[k]].type); carrying |= g->unit[g->select[k]].carry != 0; }
+	const bool sea = ids->full && (state.net.active || state.net.custom || state.mission >= OIL_MISSION); // harbors and oil
+	if (workers && g->page == 2) {
+		advanced_commands(true);
+		add_command(8, COMMAND_CANCEL, 0, 91, 27, 355, "Cancel");
+		return;
+	}
+	if (workers && g->page) {
+		if (is_unlocked(58)) add_command(0, COMMAND_PLACE, race ? 59 : 58, race ? 39 : 38, 'f', 254, "Build \x04""F\x01""arm");
+		if (is_unlocked(60)) add_command(1, COMMAND_PLACE, race ? 61 : 60, race ? 43 : 42, 'b', 247, "Build \x04""B\x01""arracks");
+		if (is_unlocked(74)) add_command(2, COMMAND_PLACE, race ? 75 : 74, race ? 41 : 40, 'h', race ? 256 : 255, race ? "Build Great \x04H\x01""all" : "Build Town \x04H\x01""all");
+		if (is_unlocked(76)) add_command(3, COMMAND_PLACE, race ? 77 : 76, race ? 45 : 44, 'l', 248, "Build \x04L\x01umber Mill");
+		if (is_unlocked(82)) add_command(4, COMMAND_PLACE, 82 + race, info(82 + race)->icon, 's', 262, "Build Blacksmith");
+		if (is_unlocked(64)) add_command(5, COMMAND_PLACE, 64 + race, info(64 + race)->icon, 't', 251, "Build Tower");
+		add_command(8, COMMAND_CANCEL, 0, 91, 27, 355, "Cancel");
+		return;
+	}
+	add_command(0, COMMAND_MOVE, 0, 83 + race, 'm', 340, "\x04M\x01ove");
+	add_command(1, COMMAND_STOP, 0, stop_icon(u), 's', 341, "\x04S\x01top");
+	if (!(unit_info(u)->basic + unit_info(u)->pierce)) return; // the flying machine only looks around
+	add_command(2, COMMAND_ATTACK, 0, attack_icon(u), 'a', 342, "\x04""A\x01ttack");
+	if (!workers) { // patrol and stand ground are not supported yet
+		add_command(3, COMMAND_UNUSED, 0, 178 + race, 'p', 352, "\x04P\x01""atrol");
+		add_command(4, COMMAND_UNUSED, 0, 180 + race, 't', 351, "S\x04t\x01""and Ground");
+		return;
+	}
+	add_command(3, COMMAND_UNUSED, 0, 85, 'r', 343, "\x04R\x01""epair"); // not supported yet
+	add_command(4, carrying ? COMMAND_RETURN : COMMAND_HARVEST, 0, carrying ? 89 + race : 86, carrying ? 'g' : 'h', carrying ? 349 : 344, carrying ? "Return with \x04G\x01oods" : "\x04H\x01""arvest");
+	add_command(6, COMMAND_PAGE, 1, 87, 'b', 346, "\x04""B\x01uild Basic Structure");
+	// the advanced buildings, the button only shows up if there is one to build
+	if (sea && advanced_commands(false)) add_command(7, COMMAND_PAGE, 2, 88, 'v', 347, "Build Ad\x04v\x01""anced Structure");
+}
+
+static int hovered_command(void) {
+	const int x = state.input.x - 9, y = state.input.y - 340;
+	if (x < 0 || y < 0 || x % 56 >= 46 || y % 47 >= 38 || x / 56 > 2 || y / 47 > 2) return -1;
+	const int slot = y / 47 * 3 + x / 56;
+	return state.ui.command[slot].command ? slot : -1;
+}
+
+// the lowest line shows messages or the meaning of the button below the mouse
+static void draw_status(void) {
+	auto g = &state.game;
+	const int slot = hovered_command();
+	if (slot >= 0) {
+		const command_t *c = &state.ui.command[slot];
+		draw_text((ids->font + 1), VIEW_X + 2, 465, c->text, TEXT_GAME);
+		if (c->command != COMMAND_PLACE && c->command != COMMAND_TRAIN && c->command != COMMAND_UPGRADE && c->command != COMMAND_RESEARCH) return;
+		const info_t *type = c->command == COMMAND_RESEARCH ? &RESEARCH[c->arg] : info(c->arg);
+		const int amounts[3] = { type->gold, type->lumber, type->oil };
+		for (int i = 0, x = VIEW_X + 220; i < 3; i++) {
+			if (!amounts[i]) continue;
+			char text[16];
+			SDL_snprintf(text, sizeof(text), "%d", amounts[i]);
+			draw_frame(RES_RESOURCES, i, x, 465);
+			draw_text((ids->font + 1), x + 17, 465, text, TEXT_GAME);
+			x += 80;
+		}
+	} else if (g->message_ticks) draw_text((ids->font + 1), VIEW_X + 2, 465, g->message, TEXT_GAME);
+	if (g->typing && !g->dialog) {
+		char line[64];
+		SDL_snprintf(line, sizeof(line), "%s %s_", localized(STR_STATUS, 1, "Message:"), g->typed);
+		draw_text((ids->font + 1), VIEW_X + 4, VIEW_Y + VIEW_H - 18, line, TEXT_GAME);
+	}
+}
+
+// is this what the first selected unit is doing?
+static bool is_active(const int command) {
+	const unit_t *u = &state.game.unit[state.game.select[0]];
+	switch (command) {
+		case COMMAND_STOP: return u->order == ORDER_STOP;
+		case COMMAND_MOVE: return u->order == ORDER_MOVE;
+		case COMMAND_ATTACK: return u->order == ORDER_ATTACK || u->order == ORDER_WALL;
+		case COMMAND_HARVEST: case COMMAND_RETURN: return u->order == ORDER_HARVEST || u->order == ORDER_RETURN || u->order == ORDER_DEPOT;
+		default: return false;
+	}
+}
+
+// the layout of a dialog of the full version, 0 for all others
+static int dialog_layout(const int dialog) {
+	if (!ids->full) return 0;
+	switch (dialog) {
+		case DIALOG_HELP: return REZ_LAYOUT_HELP;
+		case DIALOG_OPTIONS: return REZ_LAYOUT_OPTIONS;
+		case DIALOG_SOUND: return REZ_LAYOUT_SOUND;
+		case DIALOG_SPEED: return REZ_LAYOUT_SPEED;
+		case DIALOG_PREFS: return REZ_LAYOUT_PREFS;
+		case DIALOG_TIPS: return REZ_LAYOUT_TIPS;
+		default: return 0;
+	}
+}
+
+// the position of a record of a layout on the screen
+static SDL_Rect layout_rect(const int layout, const int record) {
+	const blob_t b = res(ARC_REZ, layout);
+	const size_t p = (size_t)record * 72;
+	return (SDL_Rect){ (record ? rds16(b, 4) : 0) + rds16(b, p + 4), (record ? rds16(b, 6) : 0) + rds16(b, p + 6), rds16(b, p + 12), rds16(b, p + 14) };
+}
+
+static void dialog_text(const int layout, const int record, const int font, const char *text, const int align) {
+	const SDL_Rect r = layout_rect(layout, record);
+	draw_text(font, r.x + (align > 0 ? r.w - text_width(font, text) : align ? 0 : (r.w - text_width(font, text)) / 2), r.y + 1, text, TEXT_GAME);
+}
+
+static void draw_controls(const int race) {
+	for (int i = 0; i < state.ui.controls; i++) {
+		const control_t *c = &state.ui.control[i];
+		if (c->kind == CONTROL_SLIDER) {
+			draw_widget(race, WIDGET_TRACK, c->x, c->y);
+			draw_widget(race, c->enabled ? WIDGET_LEFT : WIDGET_LEFT - 1, c->x, c->y);
+			draw_widget(race, c->enabled ? WIDGET_RIGHT : WIDGET_RIGHT - 1, c->x + c->w - 20, c->y);
+			draw_widget(race, WIDGET_KNOB, c->x + 20 + *c->value * (c->w - 57) / SLIDER_MAX, c->y + 1);
+			continue;
+		}
+		const bool on = c->kind == CONTROL_RADIO ? *c->value == c->set : *c->value;
+		const int frame = c->kind == CONTROL_RADIO ? (on ? WIDGET_RADIO_ON : WIDGET_RADIO) : (on ? WIDGET_CHECKED : WIDGET_CHECK);
+		draw_widget(race, c->enabled ? frame : WIDGET_CHECK - 1, c->x, c->y);
+		draw_text(ids->font + 1, c->x + 24, c->y + 4, c->text, TEXT_GAME);
+	}
+}
+
+static void draw_dialog(void) {
+	auto g = &state.game;
+	const int race = g->race, layout = dialog_layout(g->dialog), small = ids->font + 1;
+	const SDL_Rect r = layout ? layout_rect(layout, 0) : (SDL_Rect){ VIEW_X + (VIEW_W - 256) / 2, VIEW_Y + (VIEW_H - 288) / 2, 256, 288 };
+	draw_image(ARC_REZ, (r.w == 288 ? REZ_DIALOG + 2 : REZ_DIALOG) + race, r.x, r.y);
+
+	const char *lines[3] = {};
+	switch (g->dialog) {
+		case DIALOG_MENU: lines[0] = game_text(STR_GAME_MENU, 8); break;
+		case DIALOG_END: lines[0] = game_text(STR_END_MENU, 8); break;
+		case DIALOG_ASK: for (int i = 0; i < 3; i++) lines[i] = game_text(g->question, 3 + i); break;
+		case DIALOG_VICTORY: lines[0] = localized(20, 4, "You are victorious!"); break;
+		case DIALOG_DEFEAT: lines[0] = localized(21, 3, "You failed!"); break;
+		case DIALOG_OBJECTIVES:
+			lines[0] = game_text(STR_OBJECTIVES, 2); lines[1] = game_text(STR_OBJECTIVES, 3);
+			draw_wrapped(small, TEXT_GAME, r.x + 16, r.y + 80, 224, 18, state.net.custom || state.net.active ? "-alle Gegner besiegen" : game_text(ids->missions, ids->objectives + state.mission * 2 + race));
+			break;
+		case DIALOG_HELP: dialog_text(layout, 4, ids->font, game_text(STR_HELP, 4), 0); break;
+		case DIALOG_OPTIONS: dialog_text(layout, 5, ids->font, game_text(STR_OPTIONS, 5), 0); break;
+		case DIALOG_SOUND:
+			dialog_text(layout, 10, small, game_text(STR_SOUND, 7), 0);
+			for (int i = 0; i < 3; i++) {
+				dialog_text(layout, 11 + i, small, game_text(STR_SOUND, 8 + i), -1);
+				dialog_text(layout, 14 + i, ids->font + 2, game_text(STR_SOUND, 11 + i), -1);
+				dialog_text(layout, 17 + i, ids->font + 2, game_text(STR_SOUND, 14 + i), 1);
+			}
+			break;
+		case DIALOG_SPEED:
+			dialog_text(layout, 6, small, game_text(STR_SPEED, 3), 0);
+			for (int i = 0; i < 3; i++) {
+				dialog_text(layout, 7 + i, small, game_text(STR_SPEED, 4 + i), -1);
+				dialog_text(layout, 10 + i, ids->font + 2, game_text(STR_SPEED, 7 + i), -1);
+				dialog_text(layout, 13 + i, ids->font + 2, game_text(STR_SPEED, 10 + i), 1);
+			}
+			break;
+		case DIALOG_PREFS:
+			dialog_text(layout, 12, ids->font, game_text(STR_PREFS, 12), 0);
+			dialog_text(layout, 3, ids->font, game_text(STR_PREFS, 3), -1);
+			dialog_text(layout, 6, ids->font, game_text(STR_PREFS, 6), -1);
+			dialog_text(layout, 9, ids->font, game_text(STR_PREFS, 9), -1);
+			break;
+		case DIALOG_TIPS: {
+			dialog_text(layout, 5, ids->font, game_text(STR_TIPS_DIALOG, 4), 0);
+			const SDL_Rect box = layout_rect(layout, 4);
+			draw_wrapped(small, TEXT_GAME, box.x, box.y + 4, box.w, 17, game_text(STR_TIPS, state.settings.tip));
+			break;
+		}
+	}
+	for (int i = 0; i < 3; i++) {
+		if (lines[i]) draw_text(ids->font, r.x + (r.w - text_width(ids->font, lines[i])) / 2, r.y + 12 + i * 24, lines[i], TEXT_GAME);
+	}
+	draw_controls(race);
+	draw_buttons(race);
+}
+
+static void draw_game(void) {
+	auto g = &state.game;
+	set_palette(res(ARC_MAIN, g->tiles));
+	cycle_palette(SDL_GetTicks() / CYCLE_TIME);
+	update_commands();
+	draw_map();
+
+	// the frame around the map, the pictures of both races follow each other
+	const int race = g->race;
+	draw_image(ARC_MAIN, ids->panel + 6 + race, 0, 0); // menu button
+	draw_image(ARC_MAIN, ids->panel + 8 + race, 0, 24); // minimap
+	for (int y = 160; y < 336; y += 144) { set_clip(0, y, VIEW_X, 336 - y); draw_image(ARC_MAIN, ids->panel + 10 + race, 0, y); }
+	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+	draw_image(ARC_MAIN, ids->panel + 10 + race, 0, 336); // command buttons
+	draw_image(ARC_MAIN, ids->panel + race, VIEW_X, 0); // resources
+	draw_image(ARC_MAIN, ids->panel + 4 + race, VIEW_X, VIEW_Y + VIEW_H); // status line
+	draw_image(ARC_MAIN, ids->panel + 2 + race, VIEW_X + VIEW_W, 0); // right border
+	draw_widget(race, 4, 24, 2);
+	draw_text((ids->font + 1), 53, 5, ids->full ? "Men\x81 (\x04""F10\x01)" : "Menu (\x04""F10\x01)", TEXT_GAME);
+	draw_minimap();
+
+	const int amounts[3] = { g->gold[g->player], g->lumber[g->player], g->oil[g->player] };
+	for (int i = 0; i < 3; i++) {
+		char text[16];
+		SDL_snprintf(text, sizeof(text), "%d", amounts[i]);
+		draw_frame(RES_RESOURCES, i, 264 + i * 88, 1);
+		draw_text((ids->font + 1), 282 + i * 88, 1, text, TEXT_GAME);
+	}
+	draw_info();
+	for (int slot = 0; slot < COMMANDS_MAX; slot++) {
+		const command_t *c = &state.ui.command[slot];
+		if (!c->command) continue;
+		const int x = 9 + (slot % 3) * 56, y = 340 + (slot / 3) * 47;
+		draw_icon(c->icon, x, y);
+		if (is_active(c->command)) draw_rect(x, y, 46, 38, find_color(0, 252, 0));
+	}
+	draw_status();
+
+	if (g->dialog) draw_dialog();
+}
+
+// add a button of a dialog, the positions of its layout are relative to the dialog itself
+static void add_dialog_button(const int layout, const int record, const char *text, const int action) {
+	const blob_t b = res(ARC_REZ, layout);
+	const size_t p = (size_t)record * 72;
+	add_button(rds16(b, 4) + rds16(b, p + 4), rds16(b, 6) + rds16(b, p + 6), rds16(b, p + 12), rds16(b, p + 14), text, action, true);
+}
+
+static void add_control(const int layout, const int record, const int kind, uint8_t *value, const int set, const char *text) {
+	if (state.ui.controls >= CONTROLS_MAX) return;
+	const SDL_Rect r = layout_rect(layout, record);
+	state.ui.control[state.ui.controls++] = (control_t){ .kind = kind, .x = r.x, .y = r.y, .w = r.w, .value = value, .set = (uint8_t)set,
+		.text = *text ? text + 1 : "", .key = *text ? SDL_tolower((uint8_t)text[0]) : 0, .enabled = value != nullptr };
+}
+
+// buttons, check boxes and sliders of the dialogs which are only known from the full version
+static void add_options(const int dialog) {
+	static uint8_t none; // there is no CD with audio tracks
+	const int layout = dialog_layout(dialog);
+	auto o = &state.settings;
+	none = 0;
+	switch (dialog) {
+		case DIALOG_HELP:
+			add_dialog_button(layout, 1, game_text(STR_HELP, 1), ACT_GAME_MENU);
+			add_dialog_button(layout, 2, game_text(STR_HELP, 2), ACT_NONE);
+			add_dialog_button(layout, 3, game_text(STR_HELP, 3), ACT_TIPS);
+			break;
+		case DIALOG_OPTIONS:
+			add_dialog_button(layout, 1, game_text(STR_OPTIONS, 1), ACT_GAME_MENU);
+			for (int i = 0; i < 3; i++) add_dialog_button(layout, 2 + i, game_text(STR_OPTIONS, 2 + i), ACT_SOUND + i);
+			break;
+		case DIALOG_SOUND:
+			add_dialog_button(layout, 1, game_text(STR_SOUND, 1), ACT_OK);
+			add_dialog_button(layout, 2, game_text(STR_SOUND, 2), ACT_CANCEL);
+			add_control(layout, 3, CONTROL_SLIDER, &o->music, 0, "");
+			add_control(layout, 4, CONTROL_SLIDER, &o->sound, 0, "");
+			add_control(layout, 5, CONTROL_SLIDER, &none, 0, "");
+			add_control(layout, 6, CONTROL_CHECK, &none, 0, game_text(STR_SOUND, 3));
+			add_control(layout, 7, CONTROL_CHECK, &o->speech, 0, game_text(STR_SOUND, 4));
+			add_control(layout, 8, CONTROL_CHECK, &o->feedback, 0, game_text(STR_SOUND, 5));
+			add_control(layout, 9, CONTROL_CHECK, &o->building, 0, game_text(STR_SOUND, 6));
+			state.ui.control[2].enabled = state.ui.control[3].enabled = false;
+			break;
+		case DIALOG_SPEED:
+			add_dialog_button(layout, 1, game_text(STR_SPEED, 1), ACT_OK);
+			add_dialog_button(layout, 2, game_text(STR_SPEED, 2), ACT_CANCEL);
+			add_control(layout, 3, CONTROL_SLIDER, &o->speed, 0, "");
+			add_control(layout, 4, CONTROL_SLIDER, &o->mouse_scroll, 0, "");
+			add_control(layout, 5, CONTROL_SLIDER, &o->key_scroll, 0, "");
+			break;
+		case DIALOG_PREFS:
+			add_dialog_button(layout, 1, game_text(STR_PREFS, 1), ACT_OK);
+			add_dialog_button(layout, 2, game_text(STR_PREFS, 2), ACT_CANCEL);
+			add_control(layout, 4, CONTROL_RADIO, &o->war1_mouse, 0, game_text(STR_PREFS, 4));
+			add_control(layout, 5, CONTROL_RADIO, &o->war1_mouse, 1, game_text(STR_PREFS, 5));
+			add_control(layout, 7, CONTROL_RADIO, &o->fog, 1, game_text(STR_PREFS, 7));
+			add_control(layout, 8, CONTROL_RADIO, &o->fog, 0, game_text(STR_PREFS, 8));
+			add_control(layout, 10, CONTROL_RADIO, &o->terrain, 1, game_text(STR_PREFS, 10));
+			add_control(layout, 11, CONTROL_RADIO, &o->terrain, 0, game_text(STR_PREFS, 11));
+			break;
+		case DIALOG_TIPS:
+			add_dialog_button(layout, 1, game_text(STR_TIPS_DIALOG, 1), ACT_OK);
+			add_dialog_button(layout, 2, game_text(STR_TIPS_DIALOG, 2), ACT_NEXT_TIP);
+			add_control(layout, 3, CONTROL_CHECK, &o->tips, 0, ""); // its text has no hotkey
+			state.ui.control[0].text = game_text(STR_TIPS_DIALOG, 3);
+			break;
+	}
+	state.ui.button[0].preferred = true;
+}
+
+static void open_dialog(const int dialog) {
+	state.game.dialog = dialog;
+	state.input.dragging = state.input.minimap = false;
+	state.ui.count = state.ui.controls = 0;
+	state.ui.pressed = state.ui.held = -1;
+	if (dialog_layout(dialog)) {
+		add_options(dialog);
+	} else if (dialog == DIALOG_OBJECTIVES) {
+		add_button(VIEW_X + (VIEW_W - 224) / 2, VIEW_Y + (VIEW_H - 288) / 2 + 244, 224, 28, game_text(STR_OBJECTIVES, 1), ACT_RESUME, true);
+	} else if (dialog == DIALOG_MENU) {
+		add_dialog_button(ids->layout_game_menu, 1, game_text(STR_GAME_MENU, 1), ACT_RESUME);
+		// saving and loading are not supported yet, the other menus are those of the full version
+		static const int actions[] = { ACT_NONE, ACT_NONE, ACT_OPTIONS, ACT_HELP, ACT_OBJECTIVES };
+		for (int i = 0; i < 5; i++) add_dialog_button(ids->layout_game_menu, 2 + i, game_text(STR_GAME_MENU, 2 + i), ids->full ? actions[i] : ACT_NONE);
+		add_dialog_button(ids->layout_game_menu, 7, game_text(STR_GAME_MENU, 7), ACT_END_MENU);
+	} else if (dialog == DIALOG_END) {
+		add_dialog_button(ids->layout_end_menu, 1, game_text(STR_END_MENU, 1), ACT_GAME_MENU);
+		add_dialog_button(ids->layout_end_menu, 2, game_text(STR_END_MENU, 2), ACT_ASK_RESTART);
+		add_dialog_button(ids->layout_end_menu, 5, game_text(STR_END_MENU, 5), ACT_ASK_SURRENDER);
+		add_dialog_button(ids->layout_end_menu, 6, game_text(STR_END_MENU, 6), ACT_ASK_QUIT);
+		add_dialog_button(ids->layout_end_menu, 7, game_text(STR_END_MENU, 7), ACT_ASK_EXIT);
+	} else if (dialog == DIALOG_ASK) {
+		const int question = state.game.question;
+		const int action = question == STR_ASK_RESTART ? ACT_RESTART : question == STR_ASK_SURRENDER ? ACT_SURRENDER :
+			question == STR_ASK_QUIT ? ACT_QUIT : ACT_EXIT;
+		add_dialog_button(ids->layout_ask, 1, game_text(question, 1), action);
+		add_dialog_button(ids->layout_ask, 2, game_text(question, 2), ACT_END_MENU);
+	} else {
+		add_button(VIEW_X + (VIEW_W - 224) / 2, VIEW_Y + (VIEW_H - 288) / 2 + 244, 224, 28, "o\x04O\x01K", ACT_QUIT, true);
+	}
+	// the way back has a border
+	if (dialog == DIALOG_MENU || dialog == DIALOG_END) state.ui.button[0].preferred = true;
+}
+
+// ask before the scenario is ended
+static void ask(const int question) {
+	state.game.question = question;
+	open_dialog(DIALOG_ASK);
+}
+
+static void draw_cursor(const int id) {
+	const blob_t c = res(ARC_MAIN, id);
+	const int w = (int)rd16(c, 4), h = (int)rd16(c, 6);
+	if (w && h && (size_t)w * (size_t)h + 8 <= c.size) draw_pixels(c.data + 8, w, h, state.input.x - (int)rd16(c, 0), state.input.y - (int)rd16(c, 2), 0);
+}
+
+static int unit_at(int x, int y);
+
+static void draw_multiplayer(void);
+static void draw_open_list(void);
+static void draw_notice(void);
+static void mp_click(bool down);
+static void mp_key(SDL_Keycode key);
+static void mp_text(const char *utf8);
+
+static void draw_screen(void) {
+	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+	int cursor = ids->cursor + 1; // the menus use the hand of the orcs
+	switch (state.ui.screen) {
+		case SCREEN_VIDEO: draw_video(); return; // without a mouse cursor
+		case SCREEN_TITLE:
+			set_palette(res(ARC_MAIN, ids->title_pal));
+			draw_image(ARC_MAIN, ids->title, 0, 0);
+			return;
+		case SCREEN_ACT: draw_act(); return;
+		case SCREEN_NAME: case SCREEN_CONNECT: case SCREEN_ADDRESS: case SCREEN_GAMES: case SCREEN_SETUP: case SCREEN_CUSTOM: draw_multiplayer(); break;
+		case SCREEN_MENU: case SCREEN_SINGLE: case SCREEN_CAMPAIGN:
+			set_palette(res(ARC_REZ, REZ_MENU_PAL));
+			draw_image(ARC_REZ, REZ_MENU, 0, 0);
+			draw_buttons(1);
+			if (ids->full) draw_text(ids->font + 1, 60, 459, "WARCRAFT 2 RETAIL v1.0GERM", TEXT_WHITE);
+			break;
+		case SCREEN_BRIEFING: draw_briefing(); cursor = (ids->cursor + 13); break;
+		case SCREEN_GAME: {
+			draw_game();
+			cursor = ids->cursor + state.game.race;
+			const bool map = state.input.x >= VIEW_X && state.input.y >= VIEW_Y && state.input.x < VIEW_X + VIEW_W && state.input.y < VIEW_Y + VIEW_H;
+			if (state.game.dialog) break;
+			const int under = map && !state.input.dragging ? unit_at(state.input.x, state.input.y) : -1;
+			if (state.game.targeting) { // the color tells what is under the cursor
+				const int owner = under >= 0 ? state.game.unit[under].owner : NEUTRAL;
+				const int color = owner == NEUTRAL ? 0 : owner == state.game.player ? 2 : 1;
+				cursor = (ids->cursor + 4) + color * 2 + state.game.race;
+			} else if (under >= 0) cursor = (ids->cursor + 10);
+			break;
+		}
+	}
+	if (state.ui.screen >= SCREEN_NAME && state.ui.screen <= SCREEN_CUSTOM) draw_open_list();
+	draw_notice();
+	draw_cursor(cursor);
+}
+
+// catch the mouse while playing so that it stays at the border to scroll the map, menus and dialogs release it
+static void update_mouse(void) {
+	const bool grab = state.ui.screen == SCREEN_GAME && state.game.dialog == DIALOG_NONE && !state.core.paused;
+	if (SDL_GetWindowRelativeMouseMode(state.video.window) == grab) return;
+	if (!SDL_SetWindowRelativeMouseMode(state.video.window, grab)) return;
+	if (grab) { state.input.inside = true; return; }
+	if (state.core.paused) return;
+	float x, y; // the system cursor continues at the position of our own cursor
+	if (SDL_RenderCoordinatesToWindow(state.video.renderer, state.input.fx, state.input.fy, &x, &y)) SDL_WarpMouseInWindow(state.video.window, x, y);
+}
+
+// convert the picture and show it, new screens fade in
+static void update_video(void) {
+	uint32_t palette[256];
+	const uint32_t fade = (uint32_t)(state.ui.screen == SCREEN_VIDEO ? FADE_TICKS : state.ui.fade);
+	for (int i = 0; i < 256; i++) {
+		const uint32_t c = state.video.palette[i];
+		palette[i] = ((c >> 24) * fade / FADE_TICKS) << 24 | (((c >> 16) & 255) * fade / FADE_TICKS) << 16 | (((c >> 8) & 255) * fade / FADE_TICKS) << 8 | 255;
+	}
+	for (int i = 0; i < VIDEO_WIDTH * VIDEO_HEIGHT; i++) state.video.pixels[i] = palette[state.video.screen[i]];
+	if (!SDL_UpdateTexture(state.video.texture, nullptr, state.video.pixels, VIDEO_WIDTH * sizeof(uint32_t))) fail("SDL_UpdateTexture() error: %s", SDL_GetError());
+	if (!SDL_RenderClear(state.video.renderer)) fail("SDL_RenderClear() error: %s", SDL_GetError());
+	if (!SDL_RenderTexture(state.video.renderer, state.video.texture, nullptr, nullptr)) fail("SDL_RenderTexture() error: %s", SDL_GetError());
+	if (!SDL_RenderPresent(state.video.renderer)) fail("SDL_RenderPresent() error: %s", SDL_GetError());
+}
+
+
+//==[[ Input Routines ]]================================================================================================
+
+// center the view on a position of the minimap
+static void click_minimap(void) {
+	const int side = state.game.width > state.game.height ? state.game.width : state.game.height;
+	move_camera((state.input.x - MINI_X) * side * TILE / MINI_SIZE - VIEW_W / 2, (state.input.y - MINI_Y) * side * TILE / MINI_SIZE - VIEW_H / 2);
+}
+
+static void set_mouse(const float x, const float y) {
+	state.input.fx = SDL_clamp(x, 0.0f, VIDEO_WIDTH - 1.0f);
+	state.input.fy = SDL_clamp(y, 0.0f, VIDEO_HEIGHT - 1.0f);
+	state.input.x = (int)state.input.fx;
+	state.input.y = (int)state.input.fy;
+	state.input.inside = true;
+	if (state.ui.screen == SCREEN_GAME && state.input.minimap) click_minimap();
+}
+
+// return the unit at a position of the screen or -1
+static int unit_at(const int sx, const int sy) {
+	const auto g = &state.game;
+	const int x = sx - VIEW_X + g->cam_x, y = sy - VIEW_Y + g->cam_y;
+	int found = -1;
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!is_shown(u) || u->dying || u->type == UNIT_CIRCLE) continue;
+		const int size = unit_info(u)->box * TILE, grow = (size - unit_info(u)->size * TILE) / 2;
+		const int left = u->x * TILE + u->ox - grow, top = u->y * TILE + u->oy - grow;
+		if (x >= left && y >= top && x < left + size && y < top + size && (found < 0 || (is_flyer(u->type) != is_flyer(g->unit[found].type) ? is_flyer(u->type) : !is_building(u->type) && (is_building(g->unit[found].type) || depth(u) >= depth(&g->unit[found]))))) found = i;
+	}
+	return found;
+}
+
+// select the units inside of a rectangle, own units are preferred
+static void select_area(const int x1, const int y1, const int x2, const int y2) {
+	auto g = &state.game;
+	g->selected = 0; g->page = 0; g->place = 0; g->targeting = 0;
+	if (abs(x2 - x1) <= 3 && abs(y2 - y1) <= 3) {
+		const int i = unit_at(x2, y2);
+		if (i >= 0) g->select[g->selected++] = i;
+		return;
+	}
+	const int left = SDL_min(x1, x2) - VIEW_X + g->cam_x, right = SDL_max(x1, x2) - VIEW_X + g->cam_x;
+	const int top = SDL_min(y1, y2) - VIEW_Y + g->cam_y, bottom = SDL_max(y1, y2) - VIEW_Y + g->cam_y;
+	for (int i = 0; i < g->units && g->selected < SELECT_MAX; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->hidden || u->dying || u->owner != g->player || is_building(u->type)) continue;
+		const int half = unit_info(u)->size * TILE / 2;
+		const int x = u->x * TILE + u->ox + half, y = u->y * TILE + u->oy + half;
+		if (x >= left && x <= right && y >= top && y <= bottom) g->select[g->selected++] = i;
+	}
+}
+
+// give a command of the player to one of the units
+static void order_unit(const int i, const int command, const int x, const int y, const int target) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	const unit_t *t = target >= 0 ? &g->unit[target] : nullptr;
+	int order = command;
+	const bool platform = t && is_platform(t->type) && t->owner == u->owner && !t->built && is_tanker(u->type);
+	// walls are attacked with the attack command, enemy walls with a simple click too
+	const int wall = !t && knows(u->owner, y * g->width + x) ? wall_at(x, y) : 0;
+	if (wall && (order == COMMAND_ATTACK || (order == COMMAND_SMART && wall != side_of(u->owner) + 1))) { set_order(u, ORDER_WALL, x, y, -1); return; }
+	if (order == COMMAND_SMART && t && t->owner == u->owner && is_transport(t->type) && !is_naval(u->type) && !is_flyer(u->type)) { set_order(u, ORDER_BOARD, x, y, target); return; }
+	if (order == COMMAND_SMART) {
+		if (t && are_enemies(u, t) && unit_info(u)->basic + unit_info(u)->pierce) order = COMMAND_ATTACK;
+		else if (platform) order = COMMAND_HARVEST;
+		else if (u->carry == CARRY_OIL && t && t->owner == u->owner && (is_shipyard(t->type) || is_refinery(t->type))) order = COMMAND_RETURN;
+		else if (is_worker(u->type) && ((t && t->type == UNIT_MINE) || is_tree(x, y))) order = COMMAND_HARVEST;
+		else if (is_worker(u->type) && u->carry && t && t->owner == u->owner && (is_hall(t->type) || is_mill(t->type))) order = COMMAND_RETURN;
+		else order = COMMAND_MOVE;
+	}
+	if (order == COMMAND_ATTACK) set_order(u, t && !is_inert(t->type) ? ORDER_ATTACK : ORDER_MOVE, x, y, t && !is_inert(t->type) ? target : -1);
+	else if (order == COMMAND_HARVEST && platform) { u->carry = 0; u->mine = (int16_t)target; set_order(u, ORDER_HARVEST, x, y, target); }
+	else if (order == COMMAND_HARVEST && is_worker(u->type) && t && t->type == UNIT_MINE) { u->carry = 0; u->mine = (int16_t)target; set_order(u, ORDER_HARVEST, x, y, target); }
+	else if (order == COMMAND_HARVEST && is_worker(u->type) && is_tree(x, y)) { u->carry = 0; u->mine = -1; set_order(u, ORDER_HARVEST, x, y, -1); }
+	else if (order == COMMAND_RETURN && u->carry) set_order(u, ORDER_RETURN, x, y, -1);
+	else set_order(u, ORDER_MOVE, x, y, -1);
+}
+
+// apply an order, it may come from another computer and everything of it is checked
+static void execute(const action_t *a) {
+	auto g = &state.game;
+	if (a->kind == DO_QUIT) {
+		for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner == a->player) remove_unit(i);
+		return;
+	}
+	for (int k = 0; k < a->count && k < SELECT_MAX; k++) {
+		const int i = a->unit[k];
+		if (i >= g->units) continue;
+		unit_t *u = &g->unit[i];
+		if (!u->used || u->dying || u->hidden || u->owner != a->player || is_inert(u->type)) continue;
+		const bool house = is_building(u->type);
+		switch (a->kind) {
+			case DO_ORDER: {
+				const int x = a->x / TILE, y = a->y / TILE, target = a->target;
+				if (house || i == target || a->x < 0 || a->y < 0 || !on_map(x, y)) break;
+				if (target >= 0 && (target >= g->units || !g->unit[target].used)) break;
+				order_unit(i, a->arg, x, y, target < 0 ? -1 : target);
+				break;
+			}
+			case DO_STOP: if (!house) set_order(u, ORDER_STOP, 0, 0, -1); break;
+			case DO_RETURN: if (!house && u->carry) set_order(u, ORDER_RETURN, 0, 0, -1); break;
+			case DO_BUILD:
+				if (!(is_platform(a->arg) ? is_tanker(u->type) : is_worker(u->type)) || !is_building(a->arg) || !info(a->arg) || !on_map(a->x, a->y)) break;
+				u->build = a->arg;
+				set_order(u, ORDER_BUILD, a->x, a->y, -1);
+				break;
+			case DO_TRAIN: if (house && a->arg < UNIT_TYPES && !is_building(a->arg) && info(a->arg)) train_unit(i, a->arg); break;
+			case DO_UPGRADE: if (house && is_building(a->arg) && info(a->arg)) upgrade_building(i, a->arg); break;
+			case DO_RESEARCH: if (house && a->arg < UPGRADES) start_research(i, a->arg); break;
+			case DO_CANCEL: if (house) cancel_building(i); break;
+			case DO_UNLOAD: if (is_transport(u->type)) unload(i); break;
+		}
+	}
+}
+
+// an order of the local player: it is executed at once or, in a match, by all computers in a later turn
+static void issue(action_t a) {
+	a.player = (uint8_t)state.game.player;
+	if (!state.net.active) execute(&a);
+	else if (state.net.outgoing < (int)SDL_arraysize(state.net.out)) state.net.out[state.net.outgoing++] = a;
+}
+
+// the same order for all selected units
+static void issue_selected(const int kind, const int arg, const int x, const int y, const int target) {
+	const auto g = &state.game;
+	action_t a = { .kind = (uint8_t)kind, .arg = (uint8_t)arg, .x = (int16_t)x, .y = (int16_t)y, .target = (int16_t)target };
+	for (int k = 0; k < g->selected && a.count < SELECT_MAX; k++) a.unit[a.count++] = (uint16_t)g->select[k];
+	issue(a);
+}
+
+static void give_order(const int command, const int mx, const int my, const int target) {
+	auto g = &state.game;
+	if (!on_map(mx / TILE, my / TILE)) return;
+	int speaker = -1;
+	for (int k = 0; k < g->selected && speaker < 0; k++) {
+		const unit_t *u = &g->unit[g->select[k]];
+		if (u->owner == g->player && !is_building(u->type) && g->select[k] != target) speaker = g->select[k];
+	}
+	if (speaker < 0) return;
+	issue_selected(DO_ORDER, command, mx, my, target);
+	speak(&g->unit[speaker], SPEECH_ORDER);
+	state.sound.unit = 0;
+	if (target < 0) { g->mark_x = mx; g->mark_y = my; g->mark_ticks = MARK_TICKS; }
+	else { g->target = target; g->target_ticks = 3 * FLASH_TICKS; }
+}
+
+static void run_command(const int slot) {
+	auto g = &state.game;
+	const command_t c = state.ui.command[slot];
+	if (!c.command || !g->selected) return;
+	unit_t *u = &g->unit[g->select[0]];
+	switch (c.command) {
+		case COMMAND_STOP: issue_selected(DO_STOP, 0, 0, 0, -1); break;
+		case COMMAND_MOVE: case COMMAND_ATTACK: case COMMAND_HARVEST: g->targeting = c.command; break;
+		case COMMAND_RETURN: issue_selected(DO_RETURN, 0, 0, 0, -1); break;
+		case COMMAND_PAGE: g->page = c.arg; break;
+		case COMMAND_PLACE: if (can_pay(g->player, info(c.arg))) g->place = c.arg; break;
+		case COMMAND_TRAIN: issue_selected(DO_TRAIN, c.arg, 0, 0, -1); break;
+		case COMMAND_UPGRADE: issue_selected(DO_UPGRADE, c.arg, 0, 0, -1); break;
+		case COMMAND_RESEARCH: issue_selected(DO_RESEARCH, c.arg, 0, 0, -1); break;
+		case COMMAND_UNLOAD: issue_selected(DO_UNLOAD, 0, 0, 0, -1); break;
+		case COMMAND_CANCEL:
+			if (g->place) g->place = 0;
+			else if (g->targeting) g->targeting = 0;
+			else if (is_building(u->type)) issue_selected(DO_CANCEL, 0, 0, 0, -1);
+			else g->page = 0;
+			break;
+	}
+	update_commands();
+}
+
+static void game_button(const bool left, const bool down) {
+	auto g = &state.game;
+	auto in = &state.input;
+	const int x = in->x, y = in->y;
+	const bool map = x >= VIEW_X && y >= VIEW_Y && x < VIEW_X + VIEW_W && y < VIEW_Y + VIEW_H;
+	const bool mini = x >= MINI_X && y >= MINI_Y && x < MINI_X + MINI_SIZE && y < MINI_Y + MINI_SIZE;
+	const int side = g->width > g->height ? g->width : g->height;
+	const int mx = mini ? (x - MINI_X) * side * TILE / MINI_SIZE : x - VIEW_X + g->cam_x;
+	const int my = mini ? (y - MINI_Y) * side * TILE / MINI_SIZE : y - VIEW_Y + g->cam_y;
+	if (left && !down) {
+		if (in->dragging) select_area(in->drag_x, in->drag_y, clampi(x, VIEW_X, VIEW_X + VIEW_W - 1), clampi(y, VIEW_Y, VIEW_Y + VIEW_H - 1));
+		if (in->dragging) sound_selection();
+		in->dragging = in->minimap = false;
+		return;
+	}
+	if (!down) return;
+	if (!left) { // the right button cancels or gives an order
+		if (g->place || g->targeting) g->place = g->targeting = 0;
+		else if ((map || mini) && !state.settings.war1_mouse) give_order(COMMAND_SMART, mx, my, map ? unit_at(x, y) : -1);
+		return;
+	}
+	if (x < VIEW_X && y < 24) { open_dialog(DIALOG_MENU); return; }
+	update_commands();
+	if (hovered_command() >= 0) { run_command(hovered_command()); return; }
+	if (g->targeting && (map || mini)) {
+		give_order(g->targeting, mx, my, map ? unit_at(x, y) : -1);
+		g->targeting = 0;
+		return;
+	}
+	if (g->place && map) {
+		if (!g->selected) { g->place = 0; return; }
+		int px = mx / TILE, py = my / TILE;
+		place_position(g->place, &px, &py);
+		if (!can_build(g->place, px, py, g->select[0])) { play_sound(SFX_PLACE_ERROR); message(localized(STR_UNITS, 391, "You cannot build there.")); return; }
+		play_sound(SFX_PLACE);
+		issue((action_t){ .kind = DO_BUILD, .arg = (uint8_t)g->place, .count = 1, .unit = { (uint16_t)g->select[0] }, .x = (int16_t)px, .y = (int16_t)py });
+		g->place = 0; g->page = 0;
+		return;
+	}
+	if (mini) { in->minimap = true; click_minimap(); }
+	else if (map) { in->dragging = true; in->drag_x = x; in->drag_y = y; }
+}
+
+// set a slider to the position of the mouse
+static void drag_slider(void) {
+	if (state.ui.held < 0 || state.ui.held >= state.ui.controls) return;
+	const control_t *c = &state.ui.control[state.ui.held];
+	const int width = c->w - 57;
+	*c->value = (uint8_t)clampi(((state.input.x - c->x - 28) * SLIDER_MAX + width / 2) / width, 0, SLIDER_MAX);
+	apply_settings();
+}
+
+// check boxes react on the press of the button, sliders can be dragged
+static bool control_button(const bool down) {
+	if (!down) { const bool held = state.ui.held >= 0; state.ui.held = -1; return held; }
+	const int x = state.input.x, y = state.input.y;
+	for (int i = 0; i < state.ui.controls; i++) {
+		const control_t *c = &state.ui.control[i];
+		if (!c->enabled || x < c->x || y < c->y || x >= c->x + c->w || y >= c->y + 20) continue;
+		if (c->kind == CONTROL_CHECK) *c->value = !*c->value;
+		else if (c->kind == CONTROL_RADIO) *c->value = c->set;
+		else if (x < c->x + 20) *c->value -= *c->value > 0;
+		else if (x >= c->x + c->w - 20) *c->value += *c->value < SLIDER_MAX;
+		else { state.ui.held = i; drag_slider(); }
+		apply_settings();
+		return true;
+	}
+	return false;
+}
+
+static bool control_key(const SDL_Keycode key) {
+	for (int i = 0; i < state.ui.controls; i++) {
+		const control_t *c = &state.ui.control[i];
+		if (!c->enabled || !c->key || (SDL_Keycode)c->key != key) continue;
+		if (c->kind == CONTROL_CHECK) *c->value = !*c->value;
+		else *c->value = c->set;
+		apply_settings();
+		return true;
+	}
+	return false;
+}
+
+static void handle_button(const bool left, const bool down) {
+	if (state.mp.notice[0] || (state.ui.screen >= SCREEN_NAME && state.ui.screen <= SCREEN_CUSTOM)) { if (left) mp_click(down); return; }
+	switch (state.ui.screen) {
+		case SCREEN_VIDEO: if (down) play_video(state.ui.video + 1); return;
+		case SCREEN_TITLE: if (down) open_menu(SCREEN_MENU); return;
+		case SCREEN_ACT: if (down) open_briefing(state.game.race); return;
+		case SCREEN_GAME:
+			if (!state.game.dialog) { game_button(left, down); return; }
+			if (left && control_button(down)) return;
+			break;
+	}
+	if (!left) return;
+	if (down) state.ui.pressed = hovered_button();
+	else {
+		const int i = hovered_button(), pressed = state.ui.pressed;
+		state.ui.pressed = -1;
+		if (i >= 0 && i == pressed) { play_wave(1, ARC_MAIN, SFX_CLICK); menu_action(state.ui.button[i].action); }
+	}
+}
+
+static bool button_key(const SDL_Keycode key) {
+	for (int i = 0; i < state.ui.count; i++) {
+		if (state.ui.button[i].enabled && (SDL_Keycode)state.ui.button[i].key == key) { menu_action(state.ui.button[i].action); return true; }
+	}
+	return false;
+}
+
+// the cheats of the original game, typed as a message
+static void enter_cheat(const char *text) {
+	auto g = &state.game;
+	if (state.net.active) return; // it would change the own game only
+	static const struct { const char *text; int flag; } toggles[] = {
+		{ "it is a good day to die", CHEAT_GOD }, { "make it so", CHEAT_BUILD }, { "hatchet", CHEAT_HATCHET },
+		{ "on screen", CHEAT_SIGHT }, { "never a winner", CHEAT_NEVER }, { "disco", CHEAT_DISCO },
+	};
+	for (int i = 0; i < (int)SDL_arraysize(toggles); i++) {
+		if (SDL_strcasecmp(text, toggles[i].text)) continue;
+		g->cheats ^= toggles[i].flag;
+		message(g->cheats & toggles[i].flag ? localized(STR_MESSAGES, 77, "Cheat enabled!") : localized(STR_MESSAGES, 78, "Cheat disabled!"));
+		update_sight();
+		return;
+	}
+	// "tigerlily" allows to jump to any mission of the full version with "human 1" to "orc 14"
+	if (!SDL_strcasecmp(text, "tigerlily") && ids->full) g->cheats |= CHEAT_LEVELS;
+	else if ((g->cheats & CHEAT_LEVELS) && (!SDL_strncasecmp(text, "human ", 6) || !SDL_strncasecmp(text, "orc ", 4))) {
+		const int race = SDL_tolower((uint8_t)text[0]) == 'o', number = SDL_atoi(text + (race ? 4 : 6));
+		if (number < 1 || number > MISSIONS) return;
+		state.mission = number - 1;
+		open_mission(race);
+		return;
+	}
+	else if (!SDL_strcasecmp(text, "glittering prizes")) {
+		for (int i = 0; i < PLAYERS; i++) if (i == g->player || g->computer[i].active) { g->gold[i] += 10000; g->lumber[i] += 5000; g->oil[i] += 5000; } // the computers get it too
+	}
+	else if (!SDL_strcasecmp(text, "valdez")) g->oil[g->player] += 5000;
+	else if (!SDL_strcasecmp(text, "showpath")) memset(g->explored, 1, sizeof(g->explored)); // the fog of war stays
+	else if (!SDL_strcasecmp(text, "unite the clans")) { open_dialog(DIALOG_VICTORY); return; }
+	else if (!SDL_strcasecmp(text, "you pitiful worm")) { open_dialog(DIALOG_DEFEAT); return; }
+	else return;
+	message(localized(STR_MESSAGES, 77, "Cheat enabled!"));
+}
+
+// return opens and sends a message, escape discards it
+static void type_key(const SDL_Keycode key) {
+	auto g = &state.game;
+	const size_t length = SDL_strlen(g->typed);
+	if (key == SDLK_RETURN || key == SDLK_KP_ENTER) { g->typing = false; enter_cheat(g->typed); }
+	else if (key == SDLK_ESCAPE) g->typing = false;
+	else if (key == SDLK_BACKSPACE) { if (length) g->typed[length - 1] = 0; }
+	else if (key >= ' ' && key < 127 && length + 1 < sizeof(g->typed)) { g->typed[length] = (char)key; g->typed[length + 1] = 0; }
+}
+
+static void handle_key(const SDL_Keycode key, const bool down, const bool repeat) {
+	if (key == SDLK_UP) state.input.up = down;
+	if (key == SDLK_DOWN) state.input.down = down;
+	if (key == SDLK_LEFT) state.input.west = down;
+	if (key == SDLK_RIGHT) state.input.east = down;
+	const bool erase = key == SDLK_BACKSPACE && state.game.typing; // held down to erase more
+	if (!down || (repeat && !erase) || (key >= SDLK_LCTRL && key <= SDLK_RGUI)) return; // modifiers alone do nothing
+	if (key == SDLK_M && (SDL_GetModState() & SDL_KMOD_CTRL)) { state.music.mute = !state.music.mute; return; }
+	if (key == SDLK_S && (SDL_GetModState() & SDL_KMOD_CTRL)) { state.sound.mute = !state.sound.mute; return; }
+	if (state.mp.notice[0]) { mp_key(key); return; }
+	auto g = &state.game;
+	switch (state.ui.screen) {
+		case SCREEN_VIDEO: play_video(state.ui.video + 1); break;
+		case SCREEN_NAME: case SCREEN_CONNECT: case SCREEN_ADDRESS: case SCREEN_GAMES: case SCREEN_SETUP: case SCREEN_CUSTOM: mp_key(key); break;
+		case SCREEN_TITLE: open_menu(SCREEN_MENU); break;
+		case SCREEN_ACT: open_briefing(g->race); break;
+		case SCREEN_BRIEFING:
+			if (key == SDLK_RETURN) menu_action(ACT_PLAY);
+			else if (key == SDLK_ESCAPE) open_menu(SCREEN_CAMPAIGN);
+			else button_key(key);
+			break;
+		case SCREEN_MENU: case SCREEN_SINGLE: case SCREEN_CAMPAIGN:
+			if (key == SDLK_ESCAPE && state.ui.screen != SCREEN_MENU) menu_action(ACT_BACK);
+			else button_key(key);
+			break;
+		case SCREEN_GAME:
+			if (g->dialog) {
+				if (key == SDLK_ESCAPE && g->dialog == DIALOG_MENU) menu_action(ACT_RESUME);
+				else if (key == SDLK_ESCAPE && g->dialog == DIALOG_END) menu_action(ACT_GAME_MENU);
+				else if (key == SDLK_ESCAPE && g->dialog == DIALOG_ASK) menu_action(ACT_END_MENU);
+				else if (key == SDLK_ESCAPE && (g->dialog == DIALOG_HELP || g->dialog == DIALOG_OPTIONS)) menu_action(ACT_GAME_MENU);
+				else if (key == SDLK_ESCAPE && (g->dialog == DIALOG_SOUND || g->dialog == DIALOG_SPEED || g->dialog == DIALOG_PREFS)) menu_action(ACT_CANCEL);
+				else if (key == SDLK_ESCAPE && g->dialog == DIALOG_TIPS) menu_action(ACT_OK);
+				else if (key == SDLK_ESCAPE && g->dialog == DIALOG_OBJECTIVES) menu_action(ACT_RESUME);
+				else if (ids->full && g->dialog == DIALOG_OPTIONS && key >= SDLK_F7 && key <= SDLK_F9) menu_action(ACT_SOUND + (int)(key - SDLK_F7));
+				else if (ids->full && g->dialog == DIALOG_MENU && key == SDLK_F5) menu_action(ACT_OPTIONS);
+				else if (ids->full && g->dialog == DIALOG_MENU && key == SDLK_F1) menu_action(ACT_HELP);
+				else if (!control_key(key)) button_key(key);
+				break;
+			}
+			if (g->typing) { type_key(key); break; }
+			if (key == SDLK_RETURN || key == SDLK_KP_ENTER) { g->typing = true; g->typed[0] = 0; break; }
+			if (key == SDLK_F10) { open_dialog(DIALOG_MENU); break; }
+			if (ids->full && key == SDLK_F5) { open_dialog(DIALOG_OPTIONS); break; }
+			if (ids->full && key == SDLK_F1) { open_dialog(DIALOG_HELP); break; }
+			if (ids->full && key >= SDLK_F7 && key <= SDLK_F9) { menu_action(ACT_SOUND + (int)(key - SDLK_F7)); break; }
+			if (ids->full && key == SDLK_TAB) { state.settings.terrain = !state.settings.terrain; break; }
+			update_commands();
+			for (int slot = 0; slot < COMMANDS_MAX; slot++) {
+				if (state.ui.command[slot].command && (SDL_Keycode)state.ui.command[slot].key == key) { run_command(slot); break; }
+			}
+			break;
+	}
+}
+
+//==[[ Multiplayer Routines ]]==========================================================================================
+
+// Every computer simulates the whole game, only the orders of the players travel. The host collects those of one turn
+// and sends them to everybody, a computer goes on when it has the orders of its current turn. Messages have their
+// length in 4 bytes and a byte for the type, all numbers are little endian.
+enum { MSG_HELLO, MSG_START, MSG_ORDERS, MSG_TURN, MSG_DESYNC, MSG_LOBBY, MSG_CHOICE, MSG_BYE };
+enum { SEAT_OPEN, SEAT_CLOSED, SEAT_TAKEN };
+enum { BYE_FULL, BYE_VERSION, BYE_KICKED, BYE_CANCELLED };
+enum { ACTION_SIZE = 4 + 6 + 2 * 9, START_HEADER = 8 + 8 + NET_PLAYERS };
+
+typedef struct writer_t { uint8_t *data; size_t size, max; } writer_t;
+
+static void put(writer_t *w, uint64_t value, const int bytes) {
+	for (int i = 0; i < bytes && w->size < w->max; i++, value >>= 8) w->data[w->size++] = (uint8_t)value;
+}
+
+static void put_action(writer_t *w, const action_t *a) {
+	put(w, a->kind, 1); put(w, a->player, 1); put(w, a->arg, 1); put(w, a->count, 1);
+	put(w, (uint16_t)a->x, 2); put(w, (uint16_t)a->y, 2); put(w, (uint16_t)a->target, 2);
+	for (int i = 0; i < 9; i++) put(w, a->unit[i], 2);
+}
+
+static action_t get_action(const blob_t b, const size_t p) {
+	action_t a = { .kind = (uint8_t)rd8(b, p), .player = (uint8_t)rd8(b, p + 1), .arg = (uint8_t)rd8(b, p + 2), .count = (uint8_t)rd8(b, p + 3),
+		.x = (int16_t)rd16(b, p + 4), .y = (int16_t)rd16(b, p + 6), .target = (int16_t)rd16(b, p + 8) };
+	for (int i = 0; i < 9; i++) a.unit[i] = (uint16_t)rd16(b, p + 10 + (size_t)i * 2);
+	return a;
+}
+
+static void net_close(void) {
+	auto n = &state.net;
+	for (int i = 0; i < NET_PLAYERS; i++) {
+		if (n->peer[i].socket) { NET_WaitUntilStreamSocketDrained(n->peer[i].socket, 200); NET_DestroyStreamSocket(n->peer[i].socket); }
+		SDL_free(n->peer[i].data);
+	}
+	if (n->server) NET_DestroyServer(n->server);
+	if (n->lan) NET_DestroyDatagramSocket(n->lan);
+	for (int i = 0; i < n->games; i++) NET_UnrefAddress(n->found[i].address);
+	if (n->initialized) NET_Quit();
+	SDL_zerop(n);
+}
+
+// send a message, the first five bytes of the buffer are filled here
+static void net_send(const peer_t *p, const int type, writer_t *w) {
+	const size_t length = w->size - 5;
+	for (int i = 0; i < 4; i++) w->data[i] = (uint8_t)(length >> (8 * i));
+	w->data[4] = (uint8_t)type;
+	if (p->socket) NET_WriteToStreamSocket(p->socket, w->data, (int)w->size); // a broken connection is noticed when reading
+}
+
+static void net_broadcast(const int type, writer_t *w) {
+	for (int i = 0; i < state.net.peers; i++) net_send(&state.net.peer[i], type, w);
+}
+
+// show why the match is over and go back to the menu
+static void net_abort(const char *why) {
+	net_close();
+	open_menu(SCREEN_MENU);
+	SDL_strlcpy(state.mp.notice, why, sizeof(state.mp.notice));
+}
+
+// where each player starts, the units 94 and 95 of a map mark it for humans and orcs
+static int start_positions(const blob_t f, int x[NET_PLAYERS], int y[NET_PLAYERS]) {
+	const blob_t units = pud_chunk(f, "UNIT");
+	int mask = 0;
+	for (size_t p = 0; p + 8 <= units.size; p += 8) {
+		const int type = (int)rd8(units, p + 4), owner = (int)rd8(units, p + 5);
+		if ((type != 94 && type != 95) || owner >= NET_PLAYERS) continue;
+		x[owner] = (int)rd16(units, p); y[owner] = (int)rd16(units, p + 2);
+		mask |= 1 << owner;
+	}
+	return mask;
+}
+
+// resources, permissions and units for the players of a map which is not part of the campaign
+static void populate(const blob_t f, const int players, const int side[NET_PLAYERS], const int x[NET_PLAYERS], const int y[NET_PLAYERS]) {
+	auto g = &state.game;
+	const rules_t *rules = &state.net.rules;
+	load_unit_data(pud_chunk(f, "UDTA")); // without it units have neither hit points nor sight
+	load_upgrade_data(pud_chunk(f, "UGRD"));
+	static const int stock[][3] = { { 2000, 1000, 1000 }, { 5000, 2000, 2000 }, { 10000, 5000, 5000 } }; // gold, lumber and oil
+	for (int i = 0; rules->resources && i < PLAYERS; i++) {
+		const int *amount = stock[(rules->resources - 1) % 3];
+		g->gold[i] = amount[0]; g->lumber[i] = amount[1]; g->oil[i] = amount[2];
+	}
+	const blob_t allowed = pud_chunk(f, "ALOW"); // only maps with restrictions have it
+	for (int i = 0; allowed.size >= 384 && i < PLAYERS; i++) {
+		g->allowed[i] = rd32(allowed, (size_t)i * 4);
+		g->spells_allowed[i] = rd32(allowed, 128 + (size_t)i * 4);
+		g->upgrades_allowed[i] = rd32(allowed, 256 + (size_t)i * 4);
+	}
+	const blob_t units = pud_chunk(f, "UNIT");
+	bool has[NET_PLAYERS] = {};
+	for (size_t p = 0; p + 8 <= units.size; p += 8) {
+		const int ux = (int)rd16(units, p), uy = (int)rd16(units, p + 2), owner = (int)rd8(units, p + 5) & 15;
+		int type = (int)rd8(units, p + 4);
+		const bool nature = type == UNIT_MINE || type == UNIT_PATCH || type == UNIT_CRITTER;
+		const bool plays = owner < NET_PLAYERS && (players >> owner & 1);
+		if (!on_map(ux, uy) || type == 94 || type == 95 || (!nature && (!plays || rules->units))) continue; // nobody plays this side or only a worker
+		// the units change with the chosen side, the types of both races follow each other
+		if (!nature && (type < 44 || (type >= 58 && type < 92) || is_tower(type))) type = (type & ~1) + (side[owner] & 1);
+		const int i = add_unit(type, nature ? NEUTRAL : owner, ux, uy);
+		if (i < 0) continue;
+		if (!nature) has[owner] = true;
+		if (type == UNIT_MINE || type == UNIT_PATCH || is_platform(type)) g->unit[i].value = (int)rd16(units, p + 6) * 2500;
+	}
+	for (int k = 0; k < NET_PLAYERS; k++) { // a worker for everybody without units
+		if ((players >> k & 1) && !has[k]) add_unit(side[k] ? UNIT_PEON : UNIT_PEASANT, k, x[k], y[k]);
+	}
+	g->army = true;
+	set_screen(SCREEN_GAME);
+	move_camera(x[g->player] * TILE - VIEW_W / 2, y[g->player] * TILE - VIEW_H / 2);
+	update_sight();
+}
+
+// set up a match on a map, this has to be the same on all computers
+static void start_match(const blob_t f, const uint64_t seed) {
+	auto g = &state.game;
+	auto n = &state.net;
+	int x[NET_PLAYERS], y[NET_PLAYERS];
+	const int starts = start_positions(f, x, y);
+	n->humans &= starts;
+	load_terrain(f, 0);
+	g->seed = seed;
+	g->player = n->slot;
+	g->race = n->side[n->slot];
+	populate(f, n->humans, n->side, x, y);
+	n->started = true;
+}
+
+// read a file which is named by the user or lies next to the game data
+static blob_t load_map(const char *name) {
+	size_t size = 0;
+	void *data = SDL_LoadFile(name, &size);
+	if (data) return (blob_t){ data, size };
+	const blob_t b = load_file(name);
+	if (b.data) return b;
+	char path[1100];
+	SDL_snprintf(path, sizeof(path), "../%s", name);
+	return load_file(path);
+}
+
+// the map of the lobby of the host, it has to be freed if it is a file
+static blob_t host_map(void) {
+	const auto n = &state.net;
+	return n->scenario >= 0 ? res(ARC_MAIN, SCENARIO_MAP + n->scenario) : load_map(n->map);
+}
+
+static void free_host_map(const blob_t f) { if (state.net.scenario < 0) SDL_free((void *)f.data); }
+
+// the start positions and the size of the chosen map, false if it cannot be used
+static bool read_map(void) {
+	auto n = &state.net;
+	const blob_t f = host_map();
+	int x[NET_PLAYERS], y[NET_PLAYERS];
+	const int mask = f.data ? start_positions(f, x, y) : 0;
+	n->starts = 0;
+	for (int k = 0; k < NET_PLAYERS; k++) n->starts += mask >> k & 1;
+	n->width = f.data ? (int)rd16(pud_chunk(f, "DIM "), 0) : 0;
+	free_host_map(f);
+	return n->starts > 0;
+}
+
+static int seats_taken(void) {
+	int count = 0;
+	for (int k = 0; k < NET_PLAYERS; k++) count += state.net.seats[k].state == SEAT_TAKEN;
+	return count;
+}
+
+static void put_name(writer_t *w, const char *name) {
+	for (int i = 0; i < NET_NAME; i++) put(w, i < NET_NAME - 1 ? (uint8_t)name[i] : 0, 1);
+}
+
+// names from other computers are cleaned up
+static void get_name(const blob_t b, const size_t p, char name[NET_NAME]) {
+	for (int i = 0; i < NET_NAME; i++) { const uint8_t c = (uint8_t)rd8(b, p + (size_t)i); name[i] = (char)(c && c < 32 ? '?' : c); }
+	name[NET_NAME - 1] = 0;
+}
+
+// the host tells everybody who is there and what is going to be played
+static void send_lobby(void) {
+	auto n = &state.net;
+	if (!n->host || n->started) return;
+	for (int i = 0; i < n->peers; i++) {
+		if (!n->peer[i].joined) continue;
+		uint8_t data[5 + 10 + NET_PLAYERS * (3 + NET_NAME)];
+		writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+		put(&w, (uint64_t)n->peer[i].seat, 1); put(&w, (uint64_t)n->starts, 1);
+		put(&w, n->rules.fog, 1); put(&w, n->rules.resources, 1); put(&w, n->rules.era, 1); put(&w, n->rules.units, 1); put(&w, n->rules.position, 1);
+		put(&w, (uint64_t)n->width, 2); put(&w, (uint8_t)(n->scenario + 1), 1);
+		for (int k = 0; k < NET_PLAYERS; k++) {
+			const seat_t *seat = &n->seats[k];
+			put(&w, seat->state, 1); put(&w, seat->side, 1); put(&w, seat->ready, 1); put_name(&w, seat->name);
+		}
+		net_send(&n->peer[i], MSG_LOBBY, &w);
+	}
+}
+
+// a client tells the host about the own side and if it is ready
+static void send_choice(void) {
+	auto n = &state.net;
+	if (n->host || n->started || !n->peers) return;
+	uint8_t data[5 + 2];
+	writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+	put(&w, n->seats[n->seat].side, 1); put(&w, n->seats[n->seat].ready, 1);
+	net_send(&n->peer[0], MSG_CHOICE, &w);
+}
+
+static void send_bye(const peer_t *p, const int reason) {
+	uint8_t data[5 + 1];
+	writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+	put(&w, (uint64_t)reason, 1);
+	net_send(p, MSG_BYE, &w);
+}
+
+// Start an own scenario: the player gets one of the start positions, computer players some or all of the others. The
+// map tells which of the scripts they follow.
+static void start_custom(void) {
+	auto g = &state.game;
+	auto n = &state.net;
+	const blob_t f = host_map();
+	int x[NET_PLAYERS], y[NET_PLAYERS], slots[NET_PLAYERS], count = 0, players = 0;
+	const int starts = start_positions(f, x, y);
+	const blob_t sides = pud_chunk(f, "SIDE"), types = pud_chunk(f, "AIPL");
+	for (int k = 0; k < NET_PLAYERS; k++) if (starts >> k & 1) slots[count++] = k;
+	uint64_t seed = SDL_GetTicksNS();
+	for (int i = count - 1; i > 0; i--) {
+		const int k = SDL_rand_r(&seed, i + 1), t = slots[i];
+		slots[i] = slots[k]; slots[k] = t;
+	}
+	if (n->rules.enemies && n->rules.enemies + 1 < count) count = n->rules.enemies + 1;
+	load_terrain(f, 0);
+	g->seed = seed;
+	for (int i = 0; i < count; i++) {
+		const int k = slots[i];
+		players |= 1 << k;
+		n->side[k] = !i && n->seats[0].side ? n->seats[0].side - 1 : (int)rd8(sides, (size_t)k) & 1;
+		if (i) load_computer(k, (int)rd8(types, (size_t)k), n->side[k]);
+	}
+	g->player = slots[0];
+	g->race = n->side[slots[0]];
+	populate(f, players, n->side, x, y);
+	free_host_map(f);
+}
+
+// everybody has joined, the host hands out the slots and the map
+static void net_begin_match(void) {
+	auto n = &state.net;
+	const blob_t f = host_map();
+	int x[NET_PLAYERS], y[NET_PLAYERS];
+	const int starts = start_positions(f, x, y);
+	const blob_t sides = pud_chunk(f, "SIDE");
+	uint64_t seed = SDL_GetTicksNS();
+	const uint64_t match = seed;
+	int slots[NET_PLAYERS], count = 0;
+	for (int k = 0; k < NET_PLAYERS; k++) if (starts >> k & 1) slots[count++] = k;
+	for (int i = count - 1; n->rules.position && i > 0; i--) { // the players do not know where they are
+		const int k = SDL_rand_r(&seed, i + 1), t = slots[i];
+		slots[i] = slots[k]; slots[k] = t;
+	}
+	n->humans = 0;
+	for (int k = 0; k < NET_PLAYERS; k++) n->side[k] = 0;
+	int next = 0;
+	for (int s = 0; s < NET_PLAYERS && next < count; s++) {
+		if (n->seats[s].state != SEAT_TAKEN) continue;
+		const int slot = slots[next++];
+		n->humans |= 1 << slot;
+		n->side[slot] = n->seats[s].side ? n->seats[s].side - 1 : (int)rd8(sides, (size_t)slot) & 1;
+		if (s == n->seat) n->slot = slot;
+		for (int i = 0; i < n->peers; i++) if (n->peer[i].seat == s) n->peer[i].slot = slot;
+	}
+	writer_t w = { .data = SDL_malloc(f.size + 64), .max = f.size + 64 };
+	if (!w.data) fail("Out of memory");
+	for (int i = 0; i < n->peers; i++) {
+		w.size = 5;
+		put(&w, (uint64_t)n->peer[i].slot, 1); put(&w, (uint64_t)n->humans, 1); put(&w, (uint64_t)n->speed, 1);
+		put(&w, n->rules.fog, 1); put(&w, n->rules.resources, 1); put(&w, n->rules.era, 1); put(&w, n->rules.units, 1); put(&w, 0, 1);
+		put(&w, match, 8);
+		for (int k = 0; k < NET_PLAYERS; k++) put(&w, (uint64_t)n->side[k], 1);
+		memcpy(w.data + w.size, f.data, f.size); w.size += f.size;
+		net_send(&n->peer[i], MSG_START, &w);
+	}
+	SDL_free(w.data);
+	if (n->lan) { NET_DestroyDatagramSocket(n->lan); n->lan = nullptr; } // nobody can join anymore
+	start_match(f, match);
+	free_host_map(f);
+}
+
+// keep the orders of one player for a turn, the host sends the turn when everybody has sent
+static void host_collect(const int slot, const int turn, const uint64_t hash, const action_t *actions, const int count) {
+	auto n = &state.net;
+	auto p = &n->pending[turn % NET_RING];
+	if (p->number != turn) { p->number = turn; p->mask = 0; }
+	p->mask |= 1 << slot;
+	p->hash[slot] = hash;
+	p->count[slot] = count;
+	for (int i = 0; i < count; i++) {
+		p->action[slot][i] = actions[i];
+		// only the host announces that somebody else has left
+		if (slot != n->slot || actions[i].kind != DO_QUIT) p->action[slot][i].player = (uint8_t)slot;
+	}
+}
+
+static void host_finish(const int turn) {
+	auto n = &state.net;
+	auto p = &n->pending[turn % NET_RING];
+	auto t = &n->turn[turn % NET_RING];
+	if (p->number != turn || (p->mask & n->humans) != n->humans || (t->ready && t->number == turn)) return;
+	for (int k = 0; k < NET_PLAYERS; k++) {
+		if ((n->humans >> k & 1) && p->hash[k] != p->hash[n->slot]) {
+			uint8_t data[5];
+			writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+			net_broadcast(MSG_DESYNC, &w);
+			net_abort("The games of the players differ, the match has to end.");
+			return;
+		}
+	}
+	t->number = turn; t->ready = true; t->count = 0;
+	for (int k = 0; k < NET_PLAYERS; k++) for (int i = 0; (n->humans >> k & 1) && i < p->count[k]; i++) t->action[t->count++] = p->action[k][i];
+	static uint8_t data[5 + 6 + NET_PLAYERS * NET_ACTIONS * ACTION_SIZE];
+	writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+	put(&w, (uint64_t)turn, 4); put(&w, (uint64_t)t->count, 2);
+	for (int i = 0; i < t->count; i++) put_action(&w, &t->action[i]);
+	net_broadcast(MSG_TURN, &w);
+}
+
+// handle one message of another computer
+static void net_message(peer_t *p, const int type, const blob_t b) {
+	auto n = &state.net;
+	if (n->host && type == MSG_HELLO && !n->started && !p->joined) {
+		if (rd8(b, 0) != NET_VERSION || rd8(b, 1) != (uint32_t)ids->full) { send_bye(p, BYE_VERSION); p->rejected = true; return; }
+		int seat = 1;
+		while (seat < NET_PLAYERS && n->seats[seat].state != SEAT_OPEN) seat++;
+		if (seat == NET_PLAYERS || seats_taken() >= n->starts) { send_bye(p, BYE_FULL); p->rejected = true; return; }
+		p->joined = true;
+		p->seat = seat;
+		n->seats[seat] = (seat_t){ .state = SEAT_TAKEN, .side = (uint8_t)(rd8(b, 2) % 3) };
+		get_name(b, 3, n->seats[seat].name);
+		send_lobby();
+		return;
+	}
+	if (n->host && type == MSG_CHOICE && !n->started && p->joined) {
+		n->seats[p->seat].side = (uint8_t)(rd8(b, 0) % 3);
+		n->seats[p->seat].ready = rd8(b, 1) != 0;
+		send_lobby();
+		return;
+	}
+	if (!n->host && type == MSG_LOBBY && !n->started) {
+		n->seat = (int)rd8(b, 0) % NET_PLAYERS; n->starts = (int)SDL_min(rd8(b, 1), NET_PLAYERS);
+		n->rules = (rules_t){ (uint8_t)rd8(b, 2), (uint8_t)rd8(b, 3), (uint8_t)rd8(b, 4), (uint8_t)rd8(b, 5), (uint8_t)rd8(b, 6), 0 };
+		n->width = (int)rd16(b, 7); n->scenario = (int)rd8(b, 9) - 1;
+		for (int k = 0; k < NET_PLAYERS; k++) {
+			const size_t at = 10 + (size_t)k * (3 + NET_NAME);
+			n->seats[k] = (seat_t){ .state = (uint8_t)(rd8(b, at) % 3), .side = (uint8_t)(rd8(b, at + 1) % 3), .ready = rd8(b, at + 2) != 0 };
+			get_name(b, at + 3, n->seats[k].name);
+		}
+		n->answered = true;
+		return;
+	}
+	if (!n->host && type == MSG_BYE) {
+		static const char *const reasons[] = { "The game is full.", "The host runs another version of the engine or of the game.",
+			"You have been removed from the game.", "The host has closed the game." };
+		static const int texts[] = { 5, 10, 7, 4 }; // of the full version, table 40
+		const int reason = (int)rd8(b, 0) % 4;
+		net_abort(localized(40, texts[reason], reasons[reason]));
+		return;
+	}
+	if (n->host && type == MSG_ORDERS && n->started) {
+		const int turn = (int)rd32(b, 0), count = (int)rd8(b, 12);
+		if (turn < n->turns || turn >= n->turns + NET_RING || count > NET_ACTIONS || b.size < 13 + (size_t)count * ACTION_SIZE) return;
+		action_t actions[NET_ACTIONS];
+		for (int i = 0; i < count; i++) actions[i] = get_action(b, 13 + (size_t)i * ACTION_SIZE);
+		host_collect(p->slot, turn, rd32(b, 4) | (uint64_t)rd32(b, 8) << 32, actions, count);
+		host_finish(turn);
+		return;
+	}
+	if (!n->host && type == MSG_START && !n->started && b.size > START_HEADER) {
+		n->slot = (int)rd8(b, 0) % NET_PLAYERS; n->humans = (int)rd8(b, 1); n->speed = (int)SDL_min(rd8(b, 2), SLIDER_MAX);
+		n->rules = (rules_t){ .fog = (uint8_t)rd8(b, 3), .resources = (uint8_t)rd8(b, 4), .era = (uint8_t)(rd8(b, 5) % 4), .units = (uint8_t)rd8(b, 6) };
+		const uint64_t seed = rd32(b, 8) | (uint64_t)rd32(b, 12) << 32;
+		for (int k = 0; k < NET_PLAYERS; k++) n->side[k] = rd8(b, 16 + (size_t)k) != 0;
+		start_match((blob_t){ b.data + START_HEADER, b.size - START_HEADER }, seed);
+		return;
+	}
+	if (!n->host && type == MSG_TURN && n->started) {
+		const int turn = (int)rd32(b, 0), count = (int)rd16(b, 4);
+		if (turn < n->turns || turn >= n->turns + NET_RING || count > NET_PLAYERS * NET_ACTIONS || b.size < 6 + (size_t)count * ACTION_SIZE) return;
+		auto t = &n->turn[turn % NET_RING];
+		t->number = turn; t->ready = true; t->count = count;
+		for (int i = 0; i < count; i++) t->action[i] = get_action(b, 6 + (size_t)i * ACTION_SIZE);
+		return;
+	}
+	if (!n->host && type == MSG_DESYNC) net_abort("The games of the players differ, the match has to end.");
+}
+
+// a client is gone: its units leave the match, the host goes on without it
+static void net_drop(const int index) {
+	auto n = &state.net;
+	peer_t *p = &n->peer[index];
+	const int slot = p->slot;
+	NET_DestroyStreamSocket(p->socket);
+	SDL_free(p->data);
+	const int seat = p->seat;
+	const bool started = n->started, joined = p->joined;
+	memmove(p, p + 1, (size_t)(n->peers - index - 1) * sizeof(*p));
+	n->peer[--n->peers] = (peer_t){};
+	if (!joined) return;
+	if (!started) {
+		n->seats[seat] = (seat_t){};
+		send_lobby();
+		return;
+	}
+	// the order to leave is added to the next turn of the host
+	if (n->outgoing < (int)SDL_arraysize(n->out)) n->out[n->outgoing++] = (action_t){ .kind = DO_QUIT, .player = (uint8_t)slot };
+	n->humans &= ~(1 << slot);
+	for (int i = 0; i < NET_RING; i++) if (n->pending[i].number >= n->turns) host_finish(n->pending[i].number);
+}
+
+// answer the computers which search for games, or collect the answers to the own search
+static void lan_poll(void) {
+	auto n = &state.net;
+	if (!n->lan) return;
+	const uint64_t now = SDL_GetTicks();
+	if (!n->active && now - n->searched >= NET_SEARCH_TIME) {
+		const uint8_t question[] = { 'W', '2', '?', NET_VERSION, (uint8_t)ids->full };
+		NET_SendDatagram(n->lan, nullptr, NET_PORT, question, sizeof(question)); // to everybody
+		n->searched = now;
+	}
+	NET_Datagram *d = nullptr;
+	for (int count = 0; count < 32 && NET_ReceiveDatagram(n->lan, &d) && d; count++, d = nullptr) {
+		const blob_t b = { d->buf, (size_t)d->buflen };
+		const bool fits = b.size >= 5 && !memcmp(b.data, "W2", 2) && rd8(b, 3) == NET_VERSION && rd8(b, 4) == (uint32_t)ids->full;
+		if (fits && n->active && n->host && !n->started && rd8(b, 2) == '?') {
+			uint8_t data[8 + NET_NAME];
+			writer_t w = { .data = data, .max = sizeof(data) };
+			put(&w, 'W', 1); put(&w, '2', 1); put(&w, '!', 1); put(&w, NET_VERSION, 1); put(&w, (uint64_t)ids->full, 1);
+			put(&w, (uint64_t)seats_taken(), 1); put(&w, (uint64_t)n->starts, 1); put(&w, (uint8_t)(n->scenario + 1), 1); put_name(&w, n->name);
+			NET_SendDatagram(n->lan, d->addr, d->port, data, (int)w.size);
+		} else if (fits && !n->active && rd8(b, 2) == '!') {
+			int k = 0;
+			while (k < n->games && NET_CompareAddresses(n->found[k].address, d->addr)) k++;
+			if (k == n->games && k < NET_FOUND) { n->found[k] = (found_t){ .address = NET_RefAddress(d->addr) }; n->games++; }
+			if (k < n->games) {
+				found_t *f = &n->found[k];
+				f->seen = now; f->taken = (int)rd8(b, 5); f->seats = (int)rd8(b, 6); f->scenario = (int)rd8(b, 7) - 1;
+				get_name(b, 8, f->name);
+			}
+		}
+		NET_DestroyDatagram(d);
+	}
+	for (int k = 0; !n->active && k < n->games; k++) {
+		if (now - n->found[k].seen < NET_LOST_TIME) continue;
+		NET_UnrefAddress(n->found[k].address);
+		memmove(&n->found[k], &n->found[k + 1], (size_t)(n->games - k - 1) * sizeof(n->found[0]));
+		n->games--; k--;
+		state.mp.chosen = -1;
+	}
+}
+
+// accept clients and read what has arrived
+static void net_poll(void) {
+	auto n = &state.net;
+	lan_poll();
+	if (n->server && !n->started) {
+		NET_StreamSocket *socket = nullptr;
+		if (NET_AcceptClient(n->server, &socket) && socket) {
+			if (n->peers < NET_PLAYERS - 1) n->peer[n->peers++] = (peer_t){ .socket = socket, .data = SDL_malloc(NET_BUFFER) };
+			else NET_DestroyStreamSocket(socket);
+		}
+	}
+	for (int i = 0; n->active && i < n->peers; i++) {
+		peer_t *p = &n->peer[i];
+		bool lost = !p->data;
+		while (!lost && p->size < NET_BUFFER) {
+			const int got = NET_ReadFromStreamSocket(p->socket, p->data + p->size, NET_BUFFER - p->size);
+			if (got <= 0) { lost = got < 0; break; }
+			p->size += got;
+		}
+		int done = 0;
+		while (n->active && p->size - done >= 5) {
+			const uint32_t length = rd32((blob_t){ p->data + done, 4 }, 0);
+			if (length > NET_BUFFER - 5) { lost = true; break; }
+			if ((uint32_t)(p->size - done - 5) < length) break;
+			const int type = p->data[done + 4];
+			net_message(p, type, (blob_t){ p->data + done + 5, length });
+			done += 5 + (int)length;
+		}
+		if (!n->active) return; // the match ended
+		lost |= p->rejected;
+		memmove(p->data, p->data + done, (size_t)(p->size - done)); p->size -= done;
+		if (!lost) continue;
+		if (!n->host) { net_abort("The connection to the host is lost."); return; }
+		net_drop(i--);
+	}
+	// the host of the command line does not wait for anybody to press a button
+	if (n->active && n->host && !n->started && n->automatic && seats_taken() >= n->automatic) net_begin_match();
+}
+
+// a checksum of everything which matters, all computers have to agree on it
+static uint64_t game_hash(void) {
+	const auto g = &state.game;
+	uint64_t h = 0xcbf29ce484222325u ^ g->seed;
+	const auto mix = &h;
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used) continue;
+		const int values[] = { i, u->type, u->owner, u->order, u->x, u->y, u->ox, u->oy, u->hp, u->train, u->research };
+		for (int k = 0; k < (int)SDL_arraysize(values); k++) *mix = (*mix ^ (uint32_t)values[k]) * 0x100000001b3u;
+	}
+	for (int k = 0; k < NET_PLAYERS; k++) *mix = (*mix ^ (uint32_t)(g->gold[k] + g->lumber[k] * 7 + g->oil[k] * 49) ^ g->researched[k]) * 0x100000001b3u;
+	return h;
+}
+
+// at the start of a turn its orders are executed and the own ones for a later turn are sent
+static bool net_turn(void) {
+	auto n = &state.net;
+	auto g = &state.game;
+	if (!n->started) return false;
+	if (g->tick % NET_TICKS) return true;
+	const int turn = g->tick / NET_TICKS;
+	auto t = &n->turn[turn % NET_RING];
+	if (turn >= NET_DELAY && (!t->ready || t->number != turn)) return false;
+	const uint64_t hash = game_hash();
+	const int count = SDL_min(n->outgoing, NET_ACTIONS);
+	action_t actions[NET_ACTIONS];
+	memcpy(actions, n->out, (size_t)count * sizeof(actions[0]));
+	n->outgoing -= count;
+	memmove(n->out, n->out + count, (size_t)n->outgoing * sizeof(n->out[0]));
+	if (turn >= NET_DELAY) {
+		for (int i = 0; i < t->count; i++) execute(&t->action[i]);
+		t->ready = false;
+	}
+	n->turns = turn + 1;
+	if (n->host) {
+		host_collect(n->slot, turn + NET_DELAY, hash, actions, count);
+		host_finish(turn + NET_DELAY);
+	} else {
+		uint8_t data[5 + 13 + NET_ACTIONS * ACTION_SIZE];
+		writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+		put(&w, (uint64_t)(turn + NET_DELAY), 4); put(&w, hash, 8); put(&w, (uint64_t)count, 1);
+		for (int i = 0; i < count; i++) put_action(&w, &actions[i]);
+		net_send(&n->peer[0], MSG_ORDERS, &w);
+	}
+	return n->active;
+}
+
+static bool net_init(void) {
+	auto n = &state.net;
+	if (!n->initialized) n->initialized = NET_Init();
+	return n->initialized;
+}
+
+// forget everything about the last match
+static void net_reset(void) {
+	auto n = &state.net;
+	net_close();
+	n->speed = state.settings.speed;
+	n->scenario = -1;
+	n->rules = (rules_t){ .fog = 1 };
+	for (int i = 0; i < NET_RING; i++) n->pending[i].number = n->turn[i].number = -1;
+}
+
+// open a lobby with a built in map or a file, the reason is returned if this does not work
+static const char *net_host(const int scenario, const char *map, const int port) {
+	auto n = &state.net;
+	net_reset();
+	if (!net_init()) return "The network cannot be used.";
+	n->scenario = scenario;
+	if (map) SDL_strlcpy(n->map, map, sizeof(n->map));
+	if (!read_map()) return "This is not a map with start positions.";
+	if (!(n->server = NET_CreateServer(nullptr, (Uint16)port, 0))) return "The port of the game is in use.";
+	if (port == NET_PORT) n->lan = NET_CreateDatagramSocket(nullptr, NET_PORT, 0); // without it the game is just not found
+	n->active = n->host = true;
+	if (!state.mp.name[0]) SDL_strlcpy(state.mp.name, "Spieler", NET_NAME);
+	SDL_strlcpy(n->name, state.mp.name, sizeof(n->name));
+	n->seats[0] = (seat_t){ .state = SEAT_TAKEN, .ready = true };
+	SDL_strlcpy(n->seats[0].name, state.mp.name, NET_NAME);
+	for (int k = n->starts; k < NET_PLAYERS; k++) n->seats[k].state = SEAT_CLOSED;
+	set_screen(SCREEN_SETUP);
+	return nullptr;
+}
+
+// connect to the lobby of a host
+static const char *net_join(const char *host, const int port, const int side) {
+	auto n = &state.net;
+	net_reset();
+	if (!net_init()) return "The network cannot be used.";
+	NET_Address *address = NET_ResolveHostname(host);
+	if (!address || NET_WaitUntilResolved(address, 5000) != NET_SUCCESS) { if (address) NET_UnrefAddress(address); return "This address is unknown."; }
+	NET_StreamSocket *socket = NET_CreateClient(address, (Uint16)port, 0);
+	NET_UnrefAddress(address);
+	if (!socket || NET_WaitUntilConnected(socket, 5000) != NET_SUCCESS) { if (socket) NET_DestroyStreamSocket(socket); return "There is no game at this address."; }
+	n->active = true;
+	n->peers = 1;
+	n->peer[0] = (peer_t){ .socket = socket, .data = SDL_malloc(NET_BUFFER) };
+	uint8_t data[5 + 3 + NET_NAME];
+	writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+	if (!state.mp.name[0]) SDL_strlcpy(state.mp.name, "Spieler", NET_NAME);
+	put(&w, NET_VERSION, 1); put(&w, (uint64_t)ids->full, 1); put(&w, (uint64_t)(side + 1), 1); put_name(&w, state.mp.name);
+	net_send(&n->peer[0], MSG_HELLO, &w);
+	set_screen(SCREEN_SETUP);
+	return nullptr;
+}
+
+// the command line opens a match without the menus
+static void net_open(const char *join, const char *map, const int players, const int port, const int side) {
+	const char *error = join ? net_join(join, port, side) : net_host(-1, map, port);
+	if (error) fail("%s (%s)", error, join ? join : map);
+	if (join) return;
+	state.net.automatic = clampi(players ? players : 2, 1, state.net.starts);
+	state.net.seats[0].side = (uint8_t)(side + 1);
+}
+
+
+//==[[ Multiplayer Menus ]]=============================================================================================
+
+// The menus are drawn anew for every frame, each part which can be clicked leaves a spot behind for the mouse. The
+// positions are those of the dialog layouts of REZDAT.WAR.
+enum { SPOT_NONE, SPOT_NAME_OK, SPOT_BACK, SPOT_METHOD, SPOT_CONNECT, SPOT_DIAL, SPOT_LIST, SPOT_ITEM, SPOT_GAME, SPOT_JOIN,
+	SPOT_CREATE, SPOT_SCENARIOS, SPOT_MAP, SPOT_SCROLL, SPOT_TRACK, SPOT_PICK, SPOT_CLOSE, SPOT_START, SPOT_CANCEL, SPOT_READY, SPOT_NOTICE };
+enum { LIST_CALL, LIST_SIDE, LIST_FOG, LIST_RESOURCES, LIST_ERA, LIST_UNITS, LIST_POSITION, LIST_PLAYERS, LIST_SIZE, LIST_ENEMIES, LIST_SEAT };
+enum { SCENARIO_ROWS = 6, GAME_ROWS = 7, ROW_H = 18, DROP_H = ROW_H + 4 };
+
+static bool hovered(const int x, const int y, const int w, const int h) {
+	return state.input.x >= x && state.input.y >= y && state.input.x < x + w && state.input.y < y + h;
+}
+
+static void add_spot(const int x, const int y, const int w, const int h, const int what, const int arg) {
+	if (state.mp.spots >= SPOTS_MAX) return;
+	state.mp.spot[state.mp.spots++] = (spot_t){ (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, (int16_t)arg, (uint8_t)what };
+}
+
+// the spot below the mouse, the ones which have been drawn last lie on top
+static int spot_below(void) {
+	for (int i = state.mp.spots - 1; i >= 0; i--) {
+		const spot_t *p = &state.mp.spot[i];
+		if (hovered(p->x, p->y, p->w, p->h)) return i;
+	}
+	return -1;
+}
+
+static void label(const int x, const int y, const char *text, const int style) { draw_text(ids->font + 1, x, y, text, style); }
+
+// Fields and lists have no widgets of their own, they show the inside of the wide red button without its border.
+static void draw_texture(const int x, const int y, const int w, const int h) {
+	enum { LEFT = 12, TOP = 7, PIECE = 96 }; // the part of the button which is repeated, as measured in a video
+	for (int u = 0; u < w; u += PIECE) {
+		set_clip(x + u, y, SDL_min(PIECE, w - u), h);
+		draw_widget(1, 17, x + u - LEFT, y - TOP);
+	}
+	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+}
+
+// a text field has a light edge above and to the left, the rows of a list are dark on the other two sides too
+static void draw_field(const int x, const int y, const int w, const bool row) {
+	const int light = find_color(138, 0, 0), dark = find_color(44, 0, 0);
+	draw_texture(x, y, w, ROW_H);
+	if (row) { fill_rect(x, y + ROW_H - 2, w, 2, dark); fill_rect(x + w - 2, y, 2, ROW_H, dark); }
+	fill_rect(x, y, w, 2, light);
+	fill_rect(x, y, 2, ROW_H, light);
+}
+
+// lists are framed in gray, the one which is in use in yellow
+static void draw_box_frame(const int x, const int y, const int w, const int h, const bool focus) {
+	draw_rect(x, y, w, h, focus ? find_color(252, 232, 32) : find_color(130, 130, 130));
+	draw_rect(x + 1, y + 1, w - 2, h - 2, find_color(0, 0, 0));
+}
+
+static void draw_rows(const int x, const int y, const int w, const int rows, const bool focus) {
+	draw_box_frame(x, y, w, rows * ROW_H + 4, focus);
+	for (int i = 0; i < rows; i++) draw_field(x + 2, y + 2 + i * ROW_H, w - 4, true);
+}
+
+// a button, its text starts with the key which is marked
+static void mp_button(const int x, const int y, const int w, const char *text, const int what, const bool enabled) {
+	const char *s = *text && strchr(text, 4) ? text + 1 : text; // most texts start with their key
+	const bool over = enabled && hovered(x, y, w, 28);
+	draw_widget(1, (w < 164 ? 9 : 15) + (enabled ? 1 : 0), x, y);
+	if (over) draw_rect(x, y, w, 28, find_color(252, 216, 0));
+	draw_text(ids->font, x + (w - text_width(ids->font, s)) / 2, y + 7, s, over || !enabled ? TEXT_WHITE : TEXT_YELLOW);
+	if (enabled) add_spot(x, y, w, 28, what, 0);
+}
+
+// the values of the own side in the order of the original: humans, orcs and as the map says
+static const uint8_t SIDE_ITEMS[3] = { 1, 2, 0 };
+
+// the entries of a drop down list
+static int list_items(const int list, const char *items[8]) {
+	const auto n = &state.net;
+	static const int values[][5] = { [LIST_SIDE] = { 19, 20, 10 }, [LIST_FOG] = { 14, 15 }, [LIST_RESOURCES] = { 10, 11, 12, 13 },
+		[LIST_ERA] = { 10, 21, 22, 23 }, [LIST_UNITS] = { 10, 18 }, [LIST_POSITION] = { 17, 16 } };
+	static const int counts[] = { [LIST_SIDE] = 3, [LIST_FOG] = 2, [LIST_RESOURCES] = 4, [LIST_ERA] = 4, [LIST_UNITS] = 2, [LIST_POSITION] = 2 };
+	if (list == LIST_CALL) { items[0] = game_text(60, 1); items[1] = game_text(60, 0); return 2; }
+	if (list == LIST_PLAYERS) { for (int i = 0; i < 3; i++) items[i] = game_text(STR_SCENARIOS, 10 + i); return 3; }
+	if (list == LIST_SIZE) { for (int i = 0; i < 5; i++) items[i] = game_text(STR_SCENARIOS, 5 + i); return 5; }
+	if (list == LIST_ENEMIES) { items[0] = game_text(STR_VALUES, 10); for (int i = 1; i < 8; i++) items[i] = game_text(STR_VALUES, 25 + i); return 8; }
+	if (list >= LIST_SEAT) {
+		if (n->seats[list - LIST_SEAT].state == SEAT_TAKEN) { items[0] = n->seats[list - LIST_SEAT].name; items[1] = game_text(STR_VALUES, 9); return 2; }
+		items[0] = game_text(STR_VALUES, 5); items[1] = game_text(STR_VALUES, 7); return 2;
+	}
+	for (int i = 0; i < counts[list]; i++) items[i] = game_text(STR_VALUES, values[list][i]);
+	return counts[list];
+}
+
+// the entry of a list which is in use
+static int list_current(const int list) {
+	const auto n = &state.net;
+	if (list == LIST_CALL) return state.mp.call;
+	if (list == LIST_PLAYERS) return state.mp.players;
+	if (list == LIST_SIZE) return state.mp.size;
+	if (list == LIST_ENEMIES) return n->rules.enemies % 8;
+	if (list >= LIST_SEAT) return n->seats[list - LIST_SEAT].state == SEAT_CLOSED;
+	if (list == LIST_SIDE) return (n->seats[n->seat].side + 2) % 3;
+	if (list == LIST_FOG) return !n->rules.fog;
+	if (list == LIST_RESOURCES) return n->rules.resources % 4;
+	if (list == LIST_ERA) return n->rules.era % 4;
+	if (list == LIST_UNITS) return n->rules.units != 0;
+	return !n->rules.position;
+}
+
+// a closed drop down list, without permission only its value is shown
+static void draw_list(const int list, const int x, const int y, const int w, const char *value, const bool enabled) {
+	draw_box_frame(x, y, w, DROP_H, enabled && (state.mp.open == list || hovered(x, y, w, DROP_H)));
+	draw_field(x + 2, y + 2, w - 4, true);
+	label(x + 4, y + 6, value, TEXT_YELLOW);
+	if (!enabled) return;
+	draw_widget(1, 32, x + w - 20, y + 1);
+	add_spot(x, y, w, DROP_H, SPOT_LIST, list);
+}
+
+// a list with a single entry, it cannot be changed
+static void draw_fixed(const int x, const int y, const int w, const char *value) { draw_list(-1, x, y, w, value, false); }
+
+// The open list lies above everything else, its entry in use covers the closed one, which is found again by its spot
+static void draw_open_list(void) {
+	int x = 0, y = 0, w = 0;
+	for (int i = 0; i < state.mp.spots; i++) {
+		const spot_t *p = &state.mp.spot[i];
+		if (p->what == SPOT_LIST && p->arg == state.mp.open) { x = p->x; y = p->y; w = p->w; }
+	}
+	if (!w) return;
+	const char *items[8];
+	const int count = list_items(state.mp.open, items), h = count * ROW_H + 4;
+	y = clampi(y - list_current(state.mp.open) * ROW_H, 0, VIDEO_HEIGHT - h);
+	draw_rows(x, y, w, count, true);
+	for (int i = 0; i < count; i++) {
+		const bool over = hovered(x, y + 2 + i * ROW_H, w, ROW_H);
+		label(x + 4, y + 6 + i * ROW_H, items[i], over ? TEXT_WHITE : TEXT_YELLOW);
+		add_spot(x, y + 2 + i * ROW_H, w, ROW_H, SPOT_ITEM, i);
+	}
+}
+
+// a field for text, the cursor shows that it is typed into
+static void draw_input(const int x, const int y, const int w, const char *text) {
+	char line[80];
+	SDL_snprintf(line, sizeof(line), "%s%s", text, (SDL_GetTicks() / 400) & 1 ? "" : "_");
+	draw_field(x, y, w, false);
+	label(x + 4, y + 4, line, TEXT_YELLOW);
+}
+
+// the background of a dialog is one of the pictures of the game
+static void draw_box(const int x, const int y, const int w, const int h) {
+	int found = -1;
+	for (int id = 0; id < state.data[ARC_REZ].count; id++) {
+		const blob_t b = res(ARC_REZ, id);
+		if ((int)rd16(b, 0) == w && (int)rd16(b, 2) == h && b.size == 4 + (size_t)w * (size_t)h) found = id; // the last one is for orcs
+	}
+	if (found >= 0) draw_image(ARC_REZ, found, x, y);
+}
+
+static const char *scenario_name(const int scenario) {
+	static char file[64];
+	if (scenario >= 0) return game_text(STR_SCENARIOS, SCENARIO_TEXT + scenario % SCENARIOS);
+	SDL_strlcpy(file, state.net.map, sizeof(file));
+	return file;
+}
+
+// players and size of a built in map
+static void scenario_facts(const int scenario, int *players, int *width) {
+	const blob_t f = res(ARC_MAIN, SCENARIO_MAP + scenario);
+	int x[NET_PLAYERS], y[NET_PLAYERS];
+	const int mask = start_positions(f, x, y);
+	*players = 0;
+	for (int k = 0; k < NET_PLAYERS; k++) *players += mask >> k & 1;
+	*width = (int)rd16(pud_chunk(f, "DIM "), 0);
+}
+
+// the scenarios which pass the filters of the dialog
+static int filtered(int list[SCENARIOS]) {
+	int count = 0;
+	for (int i = 0; i < SCENARIOS; i++) {
+		int players, width;
+		scenario_facts(i, &players, &width);
+		if ((state.mp.players == 1 && players > 4) || (state.mp.players == 2 && players < 5)) continue;
+		if (state.mp.size && width != 32 * state.mp.size) continue; // 32, 64, 96 and 128
+		list[count++] = i;
+	}
+	return count;
+}
+
+// Arrows, track and knob, everything is gray if there is nothing to scroll. The knob follows the mouse while the
+// button is held, it covers the way between both arrows.
+enum { KNOB_H = 17 };
+static void draw_scrollbar(const int x, const int y, const int h, const int max) {
+	auto bar = &state.mp.bar;
+	bar->x = x; bar->y = y; bar->h = h; bar->max = max;
+	const int way = h - 40 - KNOB_H;
+	if (bar->held && max > 0) state.mp.scroll = (clampi(state.input.y - bar->grab - y - 20, 0, way) * max + way / 2) / way;
+	set_clip(x, y + 20, 20, h - 40);
+	draw_widget(1, max > 0 ? 42 : 41, x, y); // the track is moved down by the offset of its frame
+	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+	draw_widget(1, max > 0 ? 29 : 28, x, y);
+	draw_widget(1, max > 0 ? 32 : 31, x, y + h - 20);
+	if (max <= 0) return;
+	const int knob = bar->held ? clampi(state.input.y - bar->grab, y + 20, y + 20 + way) : y + 20 + state.mp.scroll * way / max;
+	draw_widget(1, 40, x + 1, knob);
+	add_spot(x, y, 20, 20, SPOT_SCROLL, -1); add_spot(x, y + h - 20, 20, 20, SPOT_SCROLL, 1);
+	add_spot(x, y + 20, 20, h - 40, SPOT_TRACK, knob);
+}
+
+static void draw_scenarios(void) {
+	const int x = 144, y = 64;
+	draw_box(x, y, 352, 352);
+	draw_text(ids->font, x + (352 - text_width(ids->font, game_text(STR_SCENARIO_DIALOG, 9))) / 2, y + 8, game_text(STR_SCENARIO_DIALOG, 9), TEXT_YELLOW);
+	for (int i = 0; i < 3; i++) {
+		if (i == 1 && state.net.custom) continue; // the number of players does not matter here
+		const char *s = game_text(STR_SCENARIO_DIALOG, 6 + i);
+		draw_text(ids->font, x + 130 - text_width(ids->font, s), y + 40 + i * 28, s, TEXT_YELLOW);
+	}
+	draw_fixed(x + 138, y + 38, 204, game_text(STR_SCENARIOS, 0)); // own scenarios cannot be chosen yet
+	draw_widget(1, 32, x + 138 + 204 - 20, y + 39);
+	if (!state.net.custom) draw_list(LIST_PLAYERS, x + 138, y + 66, 204, game_text(STR_SCENARIOS, 10 + state.mp.players), true);
+	draw_list(LIST_SIZE, x + 138, y + 94, 204, game_text(STR_SCENARIOS, 5 + state.mp.size), true);
+
+	int list[SCENARIOS];
+	const int count = filtered(list);
+	state.mp.scroll = clampi(state.mp.scroll, 0, SDL_max(count - SCENARIO_ROWS, 0));
+	const int top = y + 122, height = SCENARIO_ROWS * ROW_H + 4;
+	draw_scrollbar(x + 322, top, height, count - SCENARIO_ROWS);
+	draw_rows(x + 22, top, 300, SCENARIO_ROWS, true);
+	for (int i = 0; i < SCENARIO_ROWS && state.mp.scroll + i < count; i++) {
+		const int scenario = list[state.mp.scroll + i];
+		label(x + 28, top + 6 + i * ROW_H, scenario_name(scenario), scenario == state.mp.pick ? TEXT_WHITE : TEXT_YELLOW);
+		add_spot(x + 22, top + 2 + i * ROW_H, 300, ROW_H, SPOT_MAP, scenario);
+	}
+
+	int players, width;
+	scenario_facts(state.mp.pick, &players, &width);
+	char line[64];
+	label(x + 8, y + 248, scenario_name(state.mp.pick), TEXT_YELLOW);
+	SDL_snprintf(line, sizeof(line), "%d x %d", width, width);
+	label(x + 8, y + 266, line, TEXT_YELLOW);
+	label(x + 8, y + 284, game_text(STR_SCENARIOS, 12 + clampi(players, 1, 8)), TEXT_YELLOW);
+	mp_button(x + 44, y + 318, 106, game_text(STR_SCENARIO_DIALOG, 1), SPOT_PICK, players >= seats_taken());
+	mp_button(x + 188, y + 318, 106, game_text(STR_SCENARIO_DIALOG, 2), SPOT_CLOSE, true);
+}
+
+static void draw_setup(void) {
+	const auto n = &state.net;
+	draw_image(ARC_REZ, REZ_SETUP, 0, 0);
+	const char *title = game_text(STR_SETUP, 2);
+	draw_text(ids->font, (VIDEO_WIDTH - text_width(ids->font, title)) / 2, 8, title, TEXT_WHITE);
+	if (!n->host && !n->answered) { label(40, 60, game_text(STR_GAMES, 6), TEXT_WHITE); mp_button(400, 440, 224, game_text(STR_SETUP, 1), SPOT_CANCEL, true); return; }
+
+	label(4, 26, game_text(STR_SETUP, 3), TEXT_WHITE);
+	bool all_ready = true;
+	for (int k = 0; k < NET_PLAYERS; k++) {
+		const seat_t *seat = &n->seats[k];
+		const int y = 48 + k * 24;
+		if (seat->state == SEAT_TAKEN) all_ready &= seat->ready;
+		const char *value = seat->state == SEAT_TAKEN ? seat->name : game_text(STR_VALUES, seat->state == SEAT_OPEN ? 5 : 7);
+		if (k == n->seat) label(36, y + 3, value, TEXT_WHITE);
+		else draw_list(LIST_SEAT + k, 36, y - 4, 156, value, n->host && k < n->starts);
+		label(203, y + 3, seat->state == SEAT_TAKEN ? (seat->ready ? game_text(STR_SETUP, 3) : "-") : "_", TEXT_WHITE);
+	}
+
+	const seat_t *own = &n->seats[n->seat];
+	static const int labels[][3] = { { 4, 40, 256 }, { 5, 40, 306 }, { 6, 40, 356 }, { 7, 220, 256 }, { 8, 220, 306 }, { 9, 220, 356 }, { 10, 400, 256 } };
+	for (int i = 0; i < 7; i++) label(labels[i][1], labels[i][2], game_text(STR_SETUP, labels[i][0]), TEXT_WHITE);
+	static const int sides[] = { 10, 19, 20 };
+	draw_list(LIST_SIDE, 44, 274, 124, game_text(STR_VALUES, sides[own->side % 3]), true);
+	draw_list(LIST_FOG, 44, 324, 124, game_text(STR_VALUES, n->rules.fog ? 14 : 15), n->host);
+	draw_fixed(44, 374, 124, game_text(STR_VALUES, 24)); // cheats would change one computer only
+	static const int stocks[] = { 10, 11, 12, 13 }, eras[] = { 10, 21, 22, 23 };
+	draw_list(LIST_RESOURCES, 224, 274, 144, game_text(STR_VALUES, stocks[n->rules.resources % 4]), n->host);
+	draw_list(LIST_ERA, 224, 324, 144, game_text(STR_VALUES, eras[n->rules.era % 4]), n->host);
+	draw_list(LIST_POSITION, 224, 374, 144, game_text(STR_VALUES, n->rules.position ? 17 : 16), n->host);
+	draw_list(LIST_UNITS, 404, 274, 180, game_text(STR_VALUES, n->rules.units ? 18 : 10), n->host);
+
+	char line[96];
+	int players = n->starts;
+	label(16, 408, game_text(STR_SETUP, 11), TEXT_WHITE);
+	label(8, 428, game_text(STR_VALUES, n->scenario >= 0 ? 0 : 1), TEXT_WHITE);
+	SDL_snprintf(line, sizeof(line), "%s (%d x %d, %d)", scenario_name(n->scenario), n->width, n->width, players);
+	label(8, 444, line, TEXT_WHITE);
+
+	if (n->host) {
+		mp_button(400, 360, 224, "s\x04S\x01zenario ausw\x84hlen", SPOT_SCENARIOS, true);
+		mp_button(400, 400, 224, "b" "Spiel \x04" "b\x01" "eginnen", SPOT_START, seats_taken() > 1 && all_ready && seats_taken() <= n->starts);
+		mp_button(400, 440, 224, "a" "Spiel \x04" "a\x01" "bbrechen", SPOT_CANCEL, true);
+	} else {
+		mp_button(400, 400, 224, own->ready ? "b" "Nicht \x04" "b\x01" "ereit" : "b\x04" "B\x01" "ereit", SPOT_READY, true);
+		mp_button(400, 440, 224, game_text(STR_SETUP, 1), SPOT_CANCEL, true);
+	}
+	if (state.mp.scenarios) draw_scenarios();
+}
+
+// an own scenario against the computer
+static void draw_custom(void) {
+	const auto n = &state.net;
+	const char *title = "eigenes Spiel einrichten";
+	draw_text(ids->font, (VIDEO_WIDTH - text_width(ids->font, title)) / 2, 220, title, TEXT_WHITE);
+	label(40, 256, game_text(STR_SETUP, 4), TEXT_WHITE);
+	label(220, 256, game_text(STR_SETUP, 7), TEXT_WHITE);
+	label(400, 256, game_text(STR_SETUP, 10), TEXT_WHITE);
+	label(40, 306, "Gegner:", TEXT_WHITE);
+	label(220, 306, "Karte:", TEXT_WHITE);
+	static const struct { int list, x, y, w; } lists[] = { { LIST_SIDE, 44, 274, 124 }, { LIST_RESOURCES, 224, 274, 144 }, { LIST_UNITS, 404, 274, 180 },
+		{ LIST_ENEMIES, 44, 324, 124 }, { LIST_ERA, 224, 324, 144 } };
+	for (int i = 0; i < (int)SDL_arraysize(lists); i++) {
+		const char *items[8];
+		list_items(lists[i].list, items);
+		draw_list(lists[i].list, lists[i].x, lists[i].y, lists[i].w, items[list_current(lists[i].list)], true);
+	}
+	label(16, 402, game_text(STR_SETUP, 11), TEXT_WHITE);
+	label(8, 424, game_text(STR_VALUES, 0), TEXT_WHITE);
+	label(8, 440, scenario_name(n->scenario), TEXT_WHITE);
+	mp_button(400, 368, 224, "s\x04S\x01zenario ausw\x84hlen", SPOT_SCENARIOS, true);
+	mp_button(400, 404, 224, "b" "Spiel \x04" "b\x01" "eginnen", SPOT_START, n->starts > 1);
+	mp_button(400, 440, 224, "a" "Spiel \x04" "a\x01" "bbrechen", SPOT_CANCEL, true);
+	if (state.mp.scenarios) draw_scenarios();
+}
+
+// the screens in front of the lobby
+static void draw_multiplayer(void) {
+	const auto n = &state.net;
+	const int screen = state.ui.screen;
+	state.mp.spots = 0;
+	set_palette(res(ARC_REZ, REZ_MENU_PAL));
+	if (screen == SCREEN_SETUP) draw_setup();
+	else draw_image(ARC_REZ, REZ_MENU, 0, 0);
+
+	if (screen == SCREEN_CUSTOM) draw_custom();
+	else if (screen == SCREEN_NAME) {
+		draw_box(176, 256, 288, 128);
+		label(184, 268, game_text(STR_NAME, 3), TEXT_YELLOW);
+		draw_input(214, 294, 190, state.mp.name);
+		mp_button(198, 340, 106, game_text(STR_NAME, 1), SPOT_NAME_OK, state.mp.name[0]);
+		mp_button(332, 340, 106, game_text(STR_NAME, 2), SPOT_BACK, true);
+	} else if (screen == SCREEN_CONNECT) {
+		draw_text(ids->font, 30, 254, game_text(STR_CONNECT, 3), TEXT_WHITE);
+		draw_rows(28, 274, 240, 5, true);
+		static const char *const methods[] = { "TCP/IP", "LAN-Netzwerk" }, *const about[] = {
+			"m\x94gliche Spielerzahl: 8\nDie Computer verbinden sich direkt \x81""ber ihre IP-Adresse.",
+			"m\x94gliche Spielerzahl: 8\nAlle Computer m\x81ssen sich im selben lokalen Netzwerk befinden." };
+		for (int i = 0; i < 2; i++) {
+			label(34, 280 + i * ROW_H, methods[i], state.mp.method == i ? TEXT_WHITE : TEXT_YELLOW);
+			add_spot(28, 276 + i * ROW_H, 240, ROW_H, SPOT_METHOD, i);
+		}
+		draw_wrapped(ids->font, TEXT_WHITE, 26, 376, 590, 18, about[state.mp.method]);
+		mp_button(388, 292, 224, game_text(STR_CONNECT, 1), SPOT_CONNECT, true);
+		mp_button(388, 328, 224, game_text(STR_CONNECT, 2), SPOT_BACK, true);
+	} else if (screen == SCREEN_ADDRESS) {
+		draw_text(ids->font, 306 - text_width(ids->font, "TCP/IP") / 2, 206, "TCP/IP", TEXT_WHITE);
+		label(86 - text_width(ids->font + 1, "IP-Adresse:"), 306, "IP-Adresse:", TEXT_WHITE);
+		if (state.mp.call == 0) draw_input(90, 302, 296, state.mp.address);
+		else draw_field(90, 302, 296, false);
+		label(86 - text_width(ids->font + 1, game_text(36, 7)), 336, game_text(36, 7), TEXT_WHITE);
+		draw_list(LIST_CALL, 90, 330, 96, game_text(60, state.mp.call ? 0 : 1), true);
+		mp_button(406, 336, 224, game_text(STR_CONNECT, 1), SPOT_DIAL, state.mp.call || state.mp.address[0]);
+		mp_button(406, 376, 224, game_text(STR_CONNECT, 2), SPOT_BACK, true);
+	} else if (screen == SCREEN_GAMES) {
+		draw_text(ids->font, 38, 186, game_text(STR_GAMES, 5), TEXT_WHITE);
+		draw_rows(34, 210, 240, GAME_ROWS, false);
+		state.mp.scroll = clampi(state.mp.scroll, 0, SDL_max(n->games - GAME_ROWS, 0));
+		draw_scrollbar(274, 210, GAME_ROWS * ROW_H + 4, n->games - GAME_ROWS);
+		for (int row = 0; row < GAME_ROWS && state.mp.scroll + row < n->games; row++) {
+			const int i = state.mp.scroll + row;
+			const found_t *f = &n->found[i];
+			char line[96];
+			SDL_snprintf(line, sizeof(line), "%s (%d/%d)", f->name, f->taken, f->seats);
+			label(40, 216 + row * ROW_H, line, state.mp.chosen == i ? TEXT_WHITE : TEXT_YELLOW);
+			add_spot(34, 212 + row * ROW_H, 240, ROW_H, SPOT_GAME, i);
+		}
+		if (state.mp.chosen >= 0 && state.mp.chosen < n->games) { // the map of the chosen game below the list
+			const int scenario = n->found[state.mp.chosen].scenario;
+			label(34, 368, scenario >= 0 ? scenario_name(scenario) : "eigenes Szenario", TEXT_WHITE);
+		}
+		const bool open = state.mp.chosen >= 0 && state.mp.chosen < n->games && n->found[state.mp.chosen].taken < n->found[state.mp.chosen].seats;
+		mp_button(378, 262, 224, game_text(STR_GAMES, 1), SPOT_JOIN, open);
+		mp_button(378, 294, 224, game_text(STR_GAMES, 3), SPOT_CREATE, true);
+		mp_button(378, 326, 224, game_text(STR_GAMES, 4), SPOT_BACK, true);
+	}
+}
+
+// a message which has to be confirmed, it lies above the menus
+static void draw_notice(void) {
+	if (!state.mp.notice[0]) return;
+	state.mp.spots = 0; // nothing else can be clicked
+	draw_box(176, 256, 288, 128);
+	draw_wrapped(ids->font + 1, TEXT_YELLOW, 188, 264, 264, 16, state.mp.notice);
+	mp_button(268, 348, 106, "oOK", SPOT_NOTICE, true);
+}
+
+static void save_name(void) {
+	if (!state.core.pref[0]) return;
+	char path[1100];
+	SDL_snprintf(path, sizeof(path), "%sname.txt", state.core.pref);
+	SDL_SaveFile(path, state.mp.name, SDL_strlen(state.mp.name));
+}
+
+static void open_screen(const int screen) {
+	set_screen(screen);
+	state.mp.spots = 0; state.mp.open = -1; state.mp.scenarios = state.mp.bar.held = false;
+}
+
+static void open_multiplayer(void) {
+	if (!state.mp.name[0] && state.core.pref[0]) {
+		char path[1100];
+		SDL_snprintf(path, sizeof(path), "%sname.txt", state.core.pref);
+		size_t size = 0;
+		char *data = SDL_LoadFile(path, &size);
+		if (data) SDL_strlcpy(state.mp.name, data, NET_NAME);
+		SDL_free(data);
+	}
+	if (!state.mp.name[0]) SDL_strlcpy(state.mp.name, "anonym", NET_NAME);
+	open_screen(SCREEN_NAME);
+}
+
+// the settings of an own scenario, they live in the same place as those of a lobby
+static void open_custom(void) {
+	auto n = &state.net;
+	net_reset();
+	n->custom = true;
+	n->scenario = clampi(state.mp.pick, 0, SCENARIOS - 1);
+	n->seats[0] = (seat_t){ .state = SEAT_TAKEN, .ready = true };
+	read_map();
+	open_screen(SCREEN_CUSTOM);
+}
+
+// the games of the local network
+static void open_games(void) {
+	net_reset();
+	open_screen(SCREEN_GAMES);
+	state.mp.chosen = -1; state.mp.scroll = 0;
+	if (!net_init()) return;
+	SDL_PropertiesID props = SDL_CreateProperties();
+	SDL_SetBooleanProperty(props, NET_PROP_DATAGRAM_SOCKET_ALLOW_BROADCAST_BOOLEAN, true);
+	state.net.lan = NET_CreateDatagramSocket(nullptr, 0, props);
+	SDL_DestroyProperties(props);
+}
+
+static void host_game(void) {
+	const char *error = net_host(state.mp.pick, nullptr, NET_PORT);
+	if (!error) { // as in the original nobody knows where the others are
+		state.net.rules.position = 1;
+		open_screen(SCREEN_SETUP);
+		return;
+	}
+	net_close();
+	SDL_strlcpy(state.mp.notice, error, sizeof(state.mp.notice));
+}
+
+static void join_game(const char *address) {
+	const char *error = net_join(address, NET_PORT, -1);
+	if (!error) { open_screen(SCREEN_SETUP); return; }
+	net_close();
+	SDL_strlcpy(state.mp.notice, error, sizeof(state.mp.notice));
+}
+
+static void leave_lobby(void) {
+	auto n = &state.net;
+	for (int i = 0; n->host && i < n->peers; i++) send_bye(&n->peer[i], BYE_CANCELLED);
+	net_close();
+	open_screen(SCREEN_CONNECT);
+}
+
+// an entry of the open drop down list has been chosen
+static void choose(const int list, const int item) {
+	auto n = &state.net;
+	if (list == LIST_CALL) state.mp.call = item;
+	else if (list == LIST_PLAYERS) { state.mp.players = item; state.mp.scroll = 0; }
+	else if (list == LIST_SIZE) { state.mp.size = item; state.mp.scroll = 0; }
+	else if (list == LIST_SIDE) { n->seats[n->seat].side = SIDE_ITEMS[item % 3]; if (n->host) send_lobby(); else send_choice(); }
+	else if (!n->host && !n->custom) return;
+	else if (list == LIST_ENEMIES) n->rules.enemies = (uint8_t)item;
+	else if (list >= LIST_SEAT) {
+		seat_t *seat = &n->seats[list - LIST_SEAT];
+		if (seat->state != SEAT_TAKEN) seat->state = item ? SEAT_CLOSED : SEAT_OPEN;
+		else if (item == 1) {
+			for (int i = 0; i < n->peers; i++) {
+				if (n->peer[i].seat != list - LIST_SEAT || !n->peer[i].joined) continue;
+				send_bye(&n->peer[i], BYE_KICKED);
+				NET_WaitUntilStreamSocketDrained(n->peer[i].socket, 200);
+				net_drop(i);
+				break;
+			}
+		}
+		send_lobby();
+	} else {
+		if (list == LIST_FOG) n->rules.fog = !item;
+		else if (list == LIST_RESOURCES) n->rules.resources = (uint8_t)item;
+		else if (list == LIST_ERA) n->rules.era = (uint8_t)item;
+		else if (list == LIST_UNITS) n->rules.units = (uint8_t)item;
+		else if (list == LIST_POSITION) n->rules.position = !item;
+		send_lobby();
+	}
+}
+
+static void click_spot(const spot_t p) {
+	auto n = &state.net;
+	const int open = state.mp.open;
+	state.mp.open = -1; // every click closes the list
+	switch (p.what) {
+		case SPOT_NOTICE: state.mp.notice[0] = 0; break;
+		case SPOT_NAME_OK: if (state.mp.name[0]) { save_name(); open_screen(SCREEN_CONNECT); } break;
+		case SPOT_BACK:
+			if (state.ui.screen == SCREEN_ADDRESS || state.ui.screen == SCREEN_GAMES) { net_close(); open_screen(SCREEN_CONNECT); }
+			else open_menu(SCREEN_MENU);
+			break;
+		case SPOT_METHOD: state.mp.method = p.arg; break;
+		case SPOT_CONNECT: if (state.mp.method) open_games(); else open_screen(SCREEN_ADDRESS); break;
+		case SPOT_DIAL: if (state.mp.call) host_game(); else join_game(state.mp.address); break;
+		case SPOT_LIST: state.mp.open = open == p.arg ? -1 : p.arg; break;
+		case SPOT_ITEM: choose(open, p.arg); break;
+		case SPOT_GAME: state.mp.chosen = p.arg; break;
+		case SPOT_JOIN: if (state.mp.chosen >= 0 && state.mp.chosen < n->games) {
+				char address[64];
+				SDL_strlcpy(address, NET_GetAddressString(n->found[state.mp.chosen].address), sizeof(address));
+				join_game(address);
+			} break;
+		case SPOT_CREATE: host_game(); break;
+		case SPOT_SCENARIOS: state.mp.scenarios = true; if (n->custom) state.mp.players = 0; state.mp.pick = SDL_max(n->scenario, 0); state.mp.scroll = 0; break;
+		case SPOT_MAP: state.mp.pick = p.arg; break;
+		case SPOT_SCROLL: state.mp.scroll += p.arg; break;
+		case SPOT_CLOSE: state.mp.scenarios = false; break;
+		case SPOT_PICK:
+			state.mp.scenarios = false;
+			n->scenario = state.mp.pick;
+			read_map();
+			for (int k = 1; k < NET_PLAYERS; k++) { // rows without a start position are closed, the others open again
+				seat_t *seat = &n->seats[k];
+				if (seat->state != SEAT_TAKEN) seat->state = k < n->starts ? SEAT_OPEN : SEAT_CLOSED;
+			}
+			send_lobby();
+			break;
+		case SPOT_START: if (n->custom) start_custom(); else net_begin_match(); break;
+		case SPOT_CANCEL: if (n->custom) { net_close(); open_menu(SCREEN_SINGLE); } else leave_lobby(); break;
+		case SPOT_READY: n->seats[n->seat].ready = !n->seats[n->seat].ready; send_choice(); break;
+	}
+}
+
+// the dialog of the scenarios and an open list catch all clicks of the screen below them
+static void mp_click(const bool down) {
+	const int i = spot_below();
+	if (down) {
+		state.mp.pressed = i;
+		if (i < 0 || state.mp.spot[i].what != SPOT_TRACK || state.mp.notice[0]) return;
+		// take the knob, a click beside it moves the list by a page
+		const int above = state.input.y - state.mp.spot[i].arg;
+		if (above < 0) state.mp.scroll -= SCENARIO_ROWS;
+		else if (above >= KNOB_H) state.mp.scroll += SCENARIO_ROWS;
+		else { state.mp.bar.held = true; state.mp.bar.grab = above; }
+		return;
+	}
+	if (state.mp.bar.held) { state.mp.bar.held = false; return; }
+	if (i < 0 || i != state.mp.pressed) { state.mp.open = -1; return; }
+	const spot_t p = state.mp.spot[i];
+	if (state.mp.scenarios && !state.mp.notice[0]) {
+		const bool inside = hovered(144, 64, 352, 352) || p.what == SPOT_ITEM;
+		if (!inside) return;
+	}
+	play_wave(1, ARC_MAIN, SFX_CLICK);
+	click_spot(p);
+}
+
+// the field which text is typed into, or null
+static char *input_field(size_t *size) {
+	if (state.mp.notice[0]) return nullptr;
+	if (state.ui.screen == SCREEN_NAME) { *size = NET_NAME; return state.mp.name; }
+	if (state.ui.screen == SCREEN_ADDRESS && !state.mp.call) { *size = sizeof(state.mp.address); return state.mp.address; }
+	return nullptr;
+}
+
+// typed characters in UTF-8, the fonts of the game have the code page 437
+static void mp_text(const char *utf8) {
+	size_t size = 0;
+	char *field = input_field(&size);
+	if (!field) return;
+	static const struct { uint32_t code; uint8_t byte; } special[] = { { 0xe4, 0x84 }, { 0xf6, 0x94 }, { 0xfc, 0x81 }, { 0xc4, 0x8e }, { 0xd6, 0x99 }, { 0xdc, 0x9a }, { 0xdf, 0xe1 } };
+	for (uint32_t c; (c = SDL_StepUTF8(&utf8, nullptr));) {
+		for (int i = 0; i < (int)SDL_arraysize(special); i++) if (special[i].code == c) c = special[i].byte | 0x100;
+		if (c < 0x100 && (c < 32 || c > 126)) continue;
+		const size_t length = SDL_strlen(field);
+		if (length + 1 < size) { field[length] = (char)(c & 0xff); field[length + 1] = 0; }
+	}
+}
+
+static void mp_key(const SDL_Keycode key) {
+	const bool enter = key == SDLK_RETURN || key == SDLK_KP_ENTER;
+	if (state.mp.notice[0]) { if (enter || key == SDLK_ESCAPE) state.mp.notice[0] = 0; return; }
+	size_t size = 0;
+	char *field = input_field(&size);
+	if (key == SDLK_BACKSPACE && field && *field) field[SDL_strlen(field) - 1] = 0;
+	if (enter && state.ui.screen == SCREEN_NAME) click_spot((spot_t){ .what = SPOT_NAME_OK });
+	if (enter && state.ui.screen == SCREEN_ADDRESS && (state.mp.call || state.mp.address[0])) click_spot((spot_t){ .what = SPOT_DIAL });
+	if (key != SDLK_ESCAPE) return;
+	if (state.mp.open >= 0) state.mp.open = -1;
+	else if (state.mp.scenarios) state.mp.scenarios = false;
+	else click_spot((spot_t){ .what = state.ui.screen >= SCREEN_SETUP ? SPOT_CANCEL : SPOT_BACK });
+}
+
+
+// one step of the game, the map is scrolled with the arrow keys or the borders of the screen
+static void update_game(void) {
+	if (state.ui.fade < FADE_TICKS) state.ui.fade++;
+	state.ui.ticks++;
+	if (state.ui.screen == SCREEN_TITLE && state.ui.ticks >= TITLE_TICKS) open_menu(SCREEN_MENU);
+	if (state.ui.screen == SCREEN_ACT && state.ui.ticks >= ACT_END) open_briefing(state.game.race);
+	drag_slider();
+	auto g = &state.game;
+	net_poll();
+	if (state.ui.screen != SCREEN_GAME || (g->dialog && !state.net.active)) return;
+	if (state.net.active && !net_turn()) return; // wait for the others
+	const int dialog = g->dialog;
+	g->tick++;
+	if (g->message_ticks) g->message_ticks--;
+	if (g->mark_ticks) g->mark_ticks--;
+	update_missiles();
+	if (g->target_ticks) g->target_ticks--;
+	for (int i = 0; i < g->units; i++) if (g->unit[i].used) update_unit(i);
+	update_computer();
+	update_sight();
+	if (g->tick % TICK_RATE == 0) check_goal();
+	if (g->dialog != dialog) open_dialog(g->dialog);
+
+	if (state.input.minimap || state.input.dragging) return;
+	// keys and mouse have their own scroll speed
+	const int keys = 2 + SCROLL_STEP * state.settings.key_scroll / SLIDER_MAX, mouse = 2 + SCROLL_STEP * state.settings.mouse_scroll / SLIDER_MAX;
+	int dx = (state.input.east - state.input.west) * keys, dy = (state.input.down - state.input.up) * keys;
+	if (!dx && state.input.inside) dx = ((state.input.x >= VIDEO_WIDTH - 2) - (state.input.x <= 1)) * mouse;
+	if (!dy && state.input.inside) dy = ((state.input.y >= VIDEO_HEIGHT - 2) - (state.input.y <= 1)) * mouse;
+	if (dx || dy) move_camera(g->cam_x + SDL_min(dx, SCROLL_STEP), g->cam_y + SDL_min(dy, SCROLL_STEP));
+}
+
+
+//==[[ SDL Lifecycle Routines ]]========================================================================================
+
+// run the game logic with a fixed rate
+static void update_ticks(void) {
+	const uint64_t now = SDL_GetTicks(), passed = now - state.time.last;
+	state.time.last = now;
+	if (state.core.paused && !state.net.active) return; // a match does not wait
+	state.time.accumulator += passed < TICK_LIMIT ? passed : TICK_LIMIT;
+	// the game speed changes the length of a tick, the menus stay as they are
+	const uint64_t tick = state.ui.screen == SCREEN_GAME ? TICK_TIME * 10 / (4 + (state.net.active ? state.net.speed : state.settings.speed)) : TICK_TIME;
+	for (; state.time.accumulator >= tick; state.time.accumulator -= tick) {
+		state.time.tick++;
+		update_game();
+	}
+}
+
+// initialize the whole engine
+SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+	(void)appstate;
+
+	// core system
+	state = (struct state_t){ .core.running = true, .music.track = -1 };
+	if (setjmp(state.core.error)) return SDL_APP_FAILURE;
+	if (!SDL_Init(SDL_INIT_AUDIO | SDL_INIT_VIDEO | SDL_INIT_EVENTS)) fail("SDL_Init() error: %s", SDL_GetError());
+
+	// original data
+	const char *data = nullptr, *map = nullptr, *join = nullptr;
+	int players = 0, port = NET_PORT, side = -1;
+	for (int i = 1; i < argc; i++) {
+		const char *next = i + 1 < argc ? argv[i + 1] : nullptr;
+		if (next && !SDL_strcmp(argv[i], "--host")) map = argv[++i];
+		else if (next && !SDL_strcmp(argv[i], "--join")) join = argv[++i];
+		else if (next && !SDL_strcmp(argv[i], "--players")) players = SDL_atoi(argv[++i]);
+		else if (next && !SDL_strcmp(argv[i], "--port")) port = SDL_atoi(argv[++i]);
+		else if (next && !SDL_strcmp(argv[i], "--race")) side = !SDL_strcasecmp(argv[++i], "orc");
+		else data = argv[i];
+	}
+	open_archives(data);
+	load_instruments();
+	char *pref = SDL_GetPrefPath("echoes", "war2");
+	if (pref) SDL_strlcpy(state.core.pref, pref, sizeof(state.core.pref));
+	SDL_free(pref);
+	load_settings();
+
+	// initialize audio system, the game works without it
+	const SDL_AudioSpec have = { .format = SDL_AUDIO_S16, .freq = AUDIO_RATE, .channels = 1 };
+	if ((state.audio.device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr))) {
+		state.audio.stream = SDL_CreateAudioStream(&have, nullptr);
+		if (state.audio.stream && !SDL_BindAudioStream(state.audio.device, state.audio.stream)) fail("SDL_BindAudioStream() error: %s", SDL_GetError());
+		state.audio.music_stream = SDL_CreateAudioStream(&have, nullptr);
+		if (state.audio.music_stream && !SDL_BindAudioStream(state.audio.device, state.audio.music_stream)) fail("SDL_BindAudioStream() error: %s", SDL_GetError());
+		for (int i = 0; i < VOICES; i++) {
+			state.audio.voices[i] = SDL_CreateAudioStream(&have, nullptr);
+			if (state.audio.voices[i] && !SDL_BindAudioStream(state.audio.device, state.audio.voices[i])) fail("SDL_BindAudioStream() error: %s", SDL_GetError());
+		}
+	}
+
+	apply_settings();
+
+	// determine best window resolution for this computer
+	const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+	int w = VIDEO_WIDTH, h = VIDEO_HEIGHT;
+	if (dm) {
+		// no whole multiple is needed, the pixel art scaling takes care of it
+		const float factor = SDL_max(SDL_min((dm->w * 0.8f) / VIDEO_WIDTH, (dm->h * 0.8f) / VIDEO_HEIGHT), 1.0f);
+		w = (int)(VIDEO_WIDTH * factor); h = (int)(VIDEO_HEIGHT * factor);
+	}
+
+	// initialize the video system
+	if (!(state.video.window = SDL_CreateWindow("Warcraft II - Tides of Darkness", w, h, SDL_WINDOW_RESIZABLE))) fail("SDL_CreateWindow() error: %s", SDL_GetError());
+	if (!(state.video.renderer = SDL_CreateRenderer(state.video.window, nullptr))) fail("SDL_CreateRenderer() error: %s", SDL_GetError());
+	if (!(state.video.texture = SDL_CreateTexture(state.video.renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING, VIDEO_WIDTH, VIDEO_HEIGHT))) fail("SDL_CreateTexture() error: %s", SDL_GetError());
+	SDL_SetRenderVSync(state.video.renderer, 1);
+	if (!SDL_SetRenderLogicalPresentation(state.video.renderer, VIDEO_WIDTH, VIDEO_HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX)) fail("SDL_SetRenderLogicalPresentation() error: %s", SDL_GetError());
+	if (!SDL_SetTextureScaleMode(state.video.texture, SDL_SCALEMODE_PIXELART)) fail("SDL_SetTextureScaleMode() error: %s", SDL_GetError());
+	SDL_HideCursor();
+	if (map || join) net_open(join, map, players, port, side);
+	else play_video(0);
+
+	state.time.last = SDL_GetTicks();
+	return SDL_APP_CONTINUE;
+}
+
+// shutdown the whole engine
+void SDL_AppQuit(void *appstate, SDL_AppResult result) {
+	(void)appstate;
+	if ((result == SDL_APP_FAILURE) && state.core.message[0]) {
+		fprintf(stderr, "%s\n", state.core.message);
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error!", state.core.message, state.video.window);
+	}
+	net_close();
+	stop_video();
+	if (state.audio.stream) SDL_DestroyAudioStream(state.audio.stream);
+	if (state.audio.music_stream) SDL_DestroyAudioStream(state.audio.music_stream);
+	for (int i = 0; i < VOICES; i++) if (state.audio.voices[i]) SDL_DestroyAudioStream(state.audio.voices[i]);
+	if (state.audio.device) SDL_CloseAudioDevice(state.audio.device);
+	if (state.video.texture) SDL_DestroyTexture(state.video.texture);
+	if (state.video.renderer) SDL_DestroyRenderer(state.video.renderer);
+	if (state.video.window) SDL_DestroyWindow(state.video.window);
+	close_archives();
+	SDL_Quit();
+}
+
+// handle all SDL events
+SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
+	(void)appstate;
+	if (setjmp(state.core.error)) return SDL_APP_FAILURE;
+	SDL_ConvertEventToRenderCoordinates(state.video.renderer, event);
+	switch (event->type) {
+		case SDL_EVENT_QUIT:
+			return SDL_APP_SUCCESS;
+		case SDL_EVENT_WINDOW_FOCUS_LOST:
+			state.core.paused = true;
+			state.input.inside = state.input.minimap = state.input.dragging = false;
+			state.input.up = state.input.down = state.input.west = state.input.east = false;
+			if (state.audio.device) SDL_PauseAudioDevice(state.audio.device);
+			SDL_SetTextureColorMod(state.video.texture, 127, 127, 127);
+			break;
+		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			state.core.paused = false;
+			state.smk.next = SDL_GetTicksNS();
+			if (state.audio.device) SDL_ResumeAudioDevice(state.audio.device);
+			SDL_SetTextureColorMod(state.video.texture, 255, 255, 255);
+			break;
+		case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+			state.input.inside = false;
+			break;
+		case SDL_EVENT_MOUSE_MOTION:
+			if (SDL_GetWindowRelativeMouseMode(state.video.window)) set_mouse(state.input.fx + event->motion.xrel, state.input.fy + event->motion.yrel);
+			else set_mouse(event->motion.x, event->motion.y);
+			break;
+		case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
+			if (!SDL_GetWindowRelativeMouseMode(state.video.window)) set_mouse(event->button.x, event->button.y);
+			handle_button(event->button.button == SDL_BUTTON_LEFT, event->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+			break;
+		case SDL_EVENT_TEXT_INPUT:
+			mp_text(event->text.text);
+			break;
+		case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
+			const bool down = event->type == SDL_EVENT_KEY_DOWN;
+			if (down && (event->key.key == SDLK_F11 || (event->key.key == SDLK_RETURN && (event->key.mod & SDL_KMOD_ALT)))) {
+				SDL_SetWindowFullscreen(state.video.window, !(SDL_GetWindowFlags(state.video.window) & SDL_WINDOW_FULLSCREEN));
+				break;
+			}
+			handle_key(event->key.key, down, event->key.repeat);
+			break;
+		}
+	}
+	return SDL_APP_CONTINUE;
+}
+
+// handle a single frame
+SDL_AppResult SDL_AppIterate(void *appstate) {
+	(void)appstate;
+	if (state.core.message[0]) return SDL_APP_FAILURE;
+	if (!state.core.running) return SDL_APP_SUCCESS;
+	if (setjmp(state.core.error)) return SDL_APP_FAILURE;
+	update_mouse();
+	update_ticks();
+	update_smk();
+	update_music();
+	draw_screen();
+	update_video();
+	return SDL_APP_CONTINUE;
+}

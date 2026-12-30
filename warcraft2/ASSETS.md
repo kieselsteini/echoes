@@ -1,0 +1,572 @@
+# Warcraft II asset formats
+
+Notes on the data files of *Warcraft II: Tides of Darkness* (DOS), as far as `war2.c` needs them.
+
+Most of this comes from analyzing the **shareware version**; the entry numbers in the tables are its numbers. The differences of the full version are listed in [Full version](#full-version). Statements marked *(assumed)* or listed under [Open questions](#open-questions) are not confirmed.
+
+All numbers are little endian. `u8`, `u16` and `u32` are unsigned integers.
+
+## Files
+
+| File | Content |
+|------|---------|
+| `MAINDAT.WAR` | graphics, palettes, fonts, tilesets, maps, unit data, scripts, logo video |
+| `REZDAT.WAR` | menu backgrounds, buttons, dialogs, screen layouts |
+| `STRDAT.WAR` | texts |
+| `SNDDAT.WAR` | sounds of the shareware, speech of the CD |
+| `MUDDAT.CUD` | videos, same container as the `.WAR` files (optional) |
+| `WAR2.EXE` | a few timing constants are only found here |
+
+## Archive container
+
+| Offset | Type | Meaning |
+|--------|------|---------|
+| 0 | u32 | magic `0x18` |
+| 4 | u16 | number of entries `n` |
+| 6 | u16 | id of the archive |
+| 8 | u32 × n | file offset of each entry, `0xFFFFFFFF` = no entry |
+
+An entry ends where the next existing entry starts. It begins with a `u32` head: the low 24 bits are the unpacked size, a non-zero top byte means the data is compressed.
+
+The shareware version keeps removed entries as a single byte. Treat anything shorter than the head as missing.
+
+`WAR2.EXE` refers to the entries of `MAINDAT.WAR` with the id *index + 1000*.
+
+### Compression
+
+LZSS with a window of 4096 bytes, initially zero. Every output byte is also written to the window at *output position mod 4096*.
+
+A flag byte controls the next eight items, starting with bit 0:
+
+- bit set: one literal byte
+- bit clear: a `u16` value `v`; copy `(v >> 12) + 3` bytes, starting at the **absolute** window position `v & 0xFFF`
+
+## Graphics
+
+All graphics use 8 bit palette indices.
+
+### Palette
+
+768 bytes: 256 × (red, green, blue) with 6 bits each, as for the VGA hardware.
+
+In the game palette the four entries starting at 208 are the color of player 0. Player `p` uses the four entries starting at `208 + 4 × p`.
+
+### Picture
+
+`u16 width`, `u16 height`, then `width × height` pixels.
+
+### Cursor
+
+`u16 hot_x`, `u16 hot_y`, `u16 width`, `u16 height`, then the pixels. Index 0 is transparent.
+
+### Sprite
+
+| Offset | Type | Meaning |
+|--------|------|---------|
+| 0 | u16 | number of frames |
+| 2 | u16 | width of a frame |
+| 4 | u16 | height of a frame |
+| 6 | 8 bytes × frames | `u8 x`, `u8 y`, `u8 w`, `u8 h`, `u32 offset` |
+
+`x`, `y`, `w`, `h` describe the used area inside of the frame, `offset` is relative to the start of the entry.
+
+There are two kinds of pixel data:
+
+- **Compressed** (units, buildings, icons): `h` × `u16` row offsets (relative to `offset`), followed by the rows. A row is a list of codes until `w` pixels are done:
+  - `0x80 | n`: skip `n` transparent pixels
+  - `0x40 | n`: repeat the next byte `n` times
+  - `n`: copy the next `n` bytes
+- **Raw** (buttons of `REZDAT.WAR`, resource icons): `w × h` bytes, index 255 is transparent.
+
+### Unit sprites
+
+The frames are ordered in rows of five directions: north, north-east, east, south-east, south. The other three directions are mirrored horizontally. The animation scripts select the row.
+
+Workers have separate sprites while they carry goods.
+
+## Fonts
+
+| Offset | Type | Meaning |
+|--------|------|---------|
+| 0 | char × 4 | `FONT` |
+| 4 | u8 | first character |
+| 5 | u8 | last character |
+| 6 | u8 | maximum width |
+| 7 | u8 | maximum height |
+| 8 | u32 × characters | offset of each glyph, 0 = missing |
+
+A glyph is `u8 width`, `u8 height`, `u8 x_offset`, `u8 y_offset`, followed by run length codes. In every byte the upper five bits are the number of transparent pixels to skip, the lower three bits are the color of the next pixel. The pixels run row by row through `width × height`.
+
+The next character starts `width + x_offset + 1` pixels to the right.
+
+The colors 1 to 5 are not palette indices. These values were measured in a recording of the original menu:
+
+| Code | Yellow text | White text |
+|------|-------------|------------|
+| 1 | 244, 224, 32 | 252, 252, 252 |
+| 2 | 208, 192, 28 | 252, 252, 252 |
+| 3 | 168, 140, 16 | 156, 156, 156 |
+| 4 | 96, 48, 0 | 108, 108, 108 |
+| 5 (shadow) | 0, 0, 0 | 0, 0, 0 |
+
+The white text of the briefing screen uses greys instead: 231, 198, 166, 138 and 0. Inside of the game humans read white text with yellow hotkeys, orcs yellow text with white hotkeys.
+
+A space is *maximum width / 2 + 1* pixels wide in the large (9) and the small font (7).
+
+## Tilesets
+
+A tileset consists of four consecutive entries of `MAINDAT.WAR`. The winter tileset starts at 18, the only one in the shareware version.
+
+| Entry | Content |
+|-------|---------|
+| base | palette |
+| base + 1 | megatiles (32×32 pixels): 16 × `u16` per megatile |
+| base + 2 | minitiles (8×8 pixels): 64 bytes per minitile |
+| base + 3 | tile groups: 42 bytes per group: 16 × `u16` megatile numbers, 4 × `u16` terrain of the four quarters, `u16` flags |
+
+A megatile is made of 4×4 minitiles. Each `u16` is `number << 2 | flip_x << 1 | flip_y`.
+
+A tile value of a map selects group `value >> 4` and variation `value & 15`.
+
+The flags of a group are the same as those of the `SQM ` chunk of the maps (compared in all 60 maps):
+
+| Flags | Terrain |
+|-------|---------|
+| `0x0001` | land |
+| `0x0011` | sand: units can walk there, but it carries no buildings |
+| `0x0002` | corner of the coast |
+| `0x0082` | coast |
+| `0x0040` | water |
+| `0x0081` | forest, rocks |
+| `0x008D`, `0x0089` | wall of the humans, wall of the orcs |
+
+The engine reads the sand from them. In the original maps no building stands on sand; shipyards, refineries and
+foundries only cover coast and water.
+
+### Forest
+
+The groups `0x07` and `0x70` to `0x7D` hold the trees. Their megatiles have consecutive numbers (102 to 136 for winter).
+
+When a tree is chopped, the surrounding forest changes. Entry 23 (entry 24 for a tileset with more forest tiles) of `MAINDAT.WAR` describes how:
+
+- `u16 columns` (10), `u16 rows`, then `rows × columns` × `u16`
+- the row is the forest megatile, counted from 1
+- the columns 1 to 9 are the position of this megatile in a 3×3 area around the chopped tree, row by row (5 is the tree itself); column 0 repeats the row number (except in the row of the stump)
+- in an entry, the lower 12 bits are the new forest megatile (counted from 1, 0 = no change); the flag `0x1000` means the tile is no forest anymore
+- forest megatile 25 is the stump
+
+## Maps (PUD)
+
+The maps are entries of `MAINDAT.WAR`, for example 192 (first human mission) and 193 (first orc mission). A map is a list of chunks: `char name[4]`, `u32 size`, `size` bytes.
+
+| Chunk | Content |
+|-------|---------|
+| `DIM ` | `u16 width`, `u16 height` |
+| `ERA ` | `u16` tileset |
+| `MTXM` | `u16` tile value per map position |
+| `UNIT` | 8 bytes per unit: `u16 x`, `u16 y`, `u8 type`, `u8 owner`, `u16 value` (gold mine: value × 2500 gold) |
+| `OWNR` | `u8` per player: 4 = computer, 5 = person |
+| `SIDE` | `u8` per player: bit 0 = 0 human, 1 orc |
+| `AIPL` | `u8` per player: number of the computer script |
+| `SGLD`, `SLBR`, `SOIL` | `u16` per player: gold, lumber and oil at the start |
+| `UDTA` | unit data |
+| `UGRD` | upgrade data |
+| `SQM ` | `u16` flags per map position, see "Tilesets" |
+
+Owner 15 is neutral.
+
+### Unit types
+
+| Type | Unit | Type | Unit |
+|------|------|------|------|
+| 0 | footman | 58 | farm |
+| 1 | grunt | 59 | pig farm |
+| 2 | peasant | 60, 61 | barracks (human, orc) |
+| 3 | peon | 74 | town hall |
+| 8 | elven archer | 75 | great hall |
+| 9 | troll axethrower | 76, 77 | lumber mill (human, orc) |
+| | | 92 | gold mine |
+
+Types from 58 on are buildings.
+
+## Unit data
+
+Entry 0 of `MAINDAT.WAR` (5694 bytes) holds the default statistics. The `UDTA` chunk of a map is a `u16` flag followed by the same layout; it replaces the defaults if the flag is 0.
+
+The data is organized as one table per property, indexed by the unit type:
+
+| Offset | Type per unit | Property |
+|--------|---------------|----------|
+| 1236 | u32 | sight range |
+| 1676 | u16 | hit points |
+| 2006 | u8 | build time |
+| 2116 | u8 | gold cost / 10 |
+| 2226 | u8 | lumber cost / 10 |
+| 2446 | u16 × 2 | size in tiles |
+| 3326 | u8 | attack range |
+| 3436 | u8 | reaction range, computer |
+| 3546 | u8 | reaction range, person |
+| 3656 | u8 | armor |
+| 3986 | u8 | basic damage |
+| 4096 | u8 | piercing damage |
+| 4206 | u8 | weapon upgrades count for the unit |
+| 4316 | u8 | armor upgrades count for the unit |
+
+## Upgrade data
+
+Entry 1 of `MAINDAT.WAR` (780 bytes) holds the default upgrades. The `UGRD` chunk of a map is a `u16` flag followed by the
+same layout; it replaces the defaults if the flag is 0. There are 52 upgrades:
+
+| Offset | Type per upgrade | Property |
+|--------|------------------|----------|
+| 0 | u8 | time, in the unit of the build times |
+| 52 | u16 | gold |
+| 156 | u16 | lumber |
+| 260 | u16 | oil |
+| 364 | u16 | icon |
+| 572 | u32 | bit of the upgrade in the `ALOW` section |
+
+| Upgrade | Meaning |
+|---------|---------|
+| 0-1, 2-3 | swords, axes |
+| 4-5, 6-7 | arrows, throwing axes |
+| 8-9, 10-11 | shields of humans, orcs |
+| 12-13, 14-15 | ship cannons of humans, orcs |
+| 16-17, 18-19 | ship armor of humans, orcs |
+| 20-21, 22-23 | catapult, ballista |
+| 24-27 | rangers, longbow, scouting, marksmanship |
+| 28-31 | berserkers, light axes, scouting, regeneration |
+| 32, 33 | ogre-mages, paladins |
+| 34 on | spells |
+
+The buttons of the units show the icon of the current weapon and shield. It is the icon of the first step before the
+upgrade and moves on with each step.
+
+## Animation scripts
+
+Entry 229 of `MAINDAT.WAR`. It starts with a table of `u16` offsets, one per unit type. Each points to a table of seven `u16` offsets, one per animation:
+
+| Index | Animation |
+|-------|-----------|
+| 0 | default |
+| 1 | dying |
+| 2 | standing |
+| 3 | moving |
+| 4 | attacking |
+| 5, 6 | empty |
+
+All offsets are relative to the start of the entry. The scripts are byte code:
+
+| Code | Operands | Meaning |
+|------|----------|---------|
+| `00` | | ready: the animation may be changed here |
+| `01`, `07`, `09`, `0C` | u8 ticks | wait |
+| `02` | 2 bytes | unknown, skipped |
+| `03` | u16 offset | jump |
+| `04` | u8 row | show a frame row |
+| `05` | u8 pixels | move |
+| `06` | u8 pixels, u8 row | move and show a frame row |
+| `0D` | u8 pixels | move (ships) |
+| `0A` | | sound |
+| `0B` | | the attack hits |
+
+One tile is 32 pixels. The dying script ends with a jump to the empty script, then the unit is removed.
+
+## Computer player scripts
+
+Entry 228 of `MAINDAT.WAR`. It starts with a table of `u16` offsets, indexed by the script number of the `AIPL` chunk. Each entry starts with:
+
+- `u16` offset of the build list
+- `u16` offset of a second list (unknown)
+- the script itself
+
+| Code | Operands | Meaning |
+|------|----------|---------|
+| `00` | u8 variable, u8 value | set a variable |
+| `01` | u16 offset | jump |
+| `02` | u32 ticks | wait |
+| `03` | u8 condition | wait until the condition is true |
+
+| Condition | True if |
+|-----------|---------|
+| 0 | there is a shipyard |
+| 1 | there is a keep or stronghold |
+| 2 | there is a castle or fortress |
+| 3 | the wanted number of workers is reached |
+| 4 | the wanted number of land soldiers is reached |
+| 5 | the wanted number of ships is reached |
+| 6 | the wanted number of flying units is reached |
+| 7 | the enemy still has workers |
+
+| Variable | Meaning |
+|----------|---------|
+| `0x09`, `0x0A`, `0x0B` | attack with the land units, ships, flying units *(assumed)* |
+| `0x0D`, `0x0E` | land soldiers: the wanted number is the product |
+| `0x0F`, `0x10` | ships: product |
+| `0x11`, `0x12` | flying units: product |
+| `0x13` | wanted workers |
+| `0x14` | wanted footmen / grunts |
+| `0x15` | wanted archers / axethrowers |
+| `0x16` | wanted ballistas / catapults |
+| `0x17` | wanted knights / ogres |
+| `0x18` - `0x1C` | wanted tankers, submarines, transports, battleships, destroyers *(assumed)* |
+| `0x1D`, `0x1E`, `0x20` | wanted mages, flying machines, gryphons / dragons *(assumed)* |
+| `0x22` | number of build list entries wanted |
+
+The build list is one byte per entry, ended by `0xFF`. Values below 128 are unit types (the script uses the even human type, the orc type is the next one), values from 128 on are research. Their meaning
+has been derived from the order of the lists *(assumed)*: 128, 129 arrows; 130 rangers; 131 to 133 longbow, scouting and
+marksmanship; 134, 135 swords; 136, 137 shields; 138, 139 catapults; 140, 141 ship cannons; 142, 143 ship armor; 144 paladins;
+145 to 151 spells; 152 keep; 153 castle.
+
+Scenarios of your own use the scripts 0 (land), 25 (sea) and 26 (air) of the `AIPL` chunk.
+
+## Texts
+
+The entries of `STRDAT.WAR` are string tables: `u16 count`, `count` × `u16` offset, then the strings, each ending with a zero byte.
+
+In button texts the first byte is the hotkey. The bytes `0x04` and `0x01` start and end the highlighted letter.
+
+## Screen layouts
+
+The layouts in `REZDAT.WAR` are records of 72 bytes. Record 0 describes the screen, the following ones the buttons:
+
+| Offset in record | Type | Meaning |
+|------------------|------|---------|
+| 4 | i16 | x |
+| 6 | i16 | y |
+| 12 | i16 | width |
+| 14 | i16 | height |
+
+The other fields are not used.
+
+## Videos
+
+The videos are standard Smacker files (`SMK2`).
+
+## Timing
+
+The game runs with 30 ticks per second. These values are not stored in the data files; they were taken from `WAR2.EXE`:
+
+| Action | Ticks |
+|--------|-------|
+| construction of a building | 12 × (build time + 1) |
+| training of a unit | 10 × build time |
+| chopping one load of wood | 1250 (50 strokes × 25) |
+| inside of a gold mine | 150 |
+| inside of the building which takes the goods | 150 (lumber with a lumber mill: 125, gold with a keep: 110, with a castle: 120) |
+
+## Entries used by the engine
+
+### `MAINDAT.WAR`
+
+| Entry | Content |
+|-------|---------|
+| 0 | unit data |
+| 1 | upgrade data |
+| 18–21 | winter tileset |
+| 23, 24 | forest tables |
+| 45–48 | footman, grunt, peasant, peon |
+| 53, 54 | elven archer, troll axethrower |
+| 122, 123 | peasant, peon with lumber |
+| 124, 125 | peasant, peon with gold |
+| 134–137, 142–145 | farm, pig farm, barracks, town hall, great hall, lumber mill |
+| 162 | gold mine |
+| 187 | resource icons |
+| 192, 193 | first human and orc mission |
+| 213 | construction site |
+| 228 | computer player scripts |
+| 229 | animation scripts |
+| 232–234 | fonts: large, small, tiny |
+| 238–249 | frame of the game screen, human and orc in turns |
+| 250, 251 | title picture and palette |
+| 252, 253 | cursor: human, orc |
+| 256 - 261 | cursor: target, human and orc in turns: yellow, red, green |
+| 262 | cursor: magnifying glass |
+| 265 | cursor: arrow of the briefing screen |
+| 303 | green cross at the place of an order (sprite with 4 frames) |
+| 322 - 372 | music as XMIDI, three versions of 17 songs each |
+| 308 | unit icons |
+| 319, 321 | briefing book of the orcs: palette, picture |
+| 373 | logo video |
+
+### `REZDAT.WAR`
+
+| Entry | Content |
+|-------|---------|
+| 0, 1 | buttons: human (blue, stone), orc (red) |
+| 3, 4 | game dialogs: human, orc |
+| 13, 14 | menu background and palette |
+| 19, 20 | briefing book of the humans: palette, picture |
+| 33, 34 | layouts: main menu, campaign menu |
+| 38, 40, 45 | layouts: game menu, end scenario menu, question before leaving (positions relative to the dialog) |
+| 76, 77 | layouts: briefing of the humans, of the orcs (not read by the engine, its positions follow them) |
+| 85 | layout: main menu of the shareware version |
+
+### `STRDAT.WAR`
+
+| Entry | Content |
+|-------|---------|
+| 1 | unit names |
+| 4, 101 | main menu (full, shareware) |
+| 6 | campaign menu |
+| 7 | game menu |
+| 9 | end scenario menu |
+| 14, 15, 18, 19 | questions: exit, restart, surrender, quit to menu |
+| 55 | mission titles and objectives |
+| 66, 94 | briefings (full, shareware) |
+
+### `MUDDAT.CUD`
+
+| Entry | Content |
+|-------|---------|
+| 5 | intro video |
+
+## Music
+
+The songs are XMIDI files (`FORM XDIR` followed by `CAT XMID`) in `MAINDAT.WAR`. There are three versions of
+17 songs, song *n* of version *v* is entry `322 + v × 17 + n`. The shareware has 11 of the songs. The chunk `TIMB`
+lists the instruments as pairs of patch and bank, `EVNT` holds the events: a byte below `0x80` is a delay in ticks
+of 1/120 second, note on events are followed by the length of the note as a variable length number. Controller 116
+starts a loop and controller 117 ends it.
+
+| Song | Used for | Source of the assignment |
+|------|----------|--------------------------|
+| 0, 1 | battle of the humans | 0 compared with the sound of a video |
+| 4, 5 | battle of the orcs | 4 compared with the sound of a video |
+| 9, 10 | victory of the humans, of the orcs | guess |
+| 11 | defeat | guess |
+| 15 | briefing of the humans | compared with the sound of a video |
+| 16 | briefing of the orcs, menus | compared with the sound of a video |
+| 8, 14 | not used | unknown |
+
+The instruments are not part of the archives but of the sound driver `DRIVERS/WARCRAFT.AD` (the same as
+`WARCRAFT.OPL`): an index of `u8 patch`, `u8 bank`, `u32 offset` which ends with `0xff`, and at each offset
+`u16 length`, `i8 transpose` and 11 registers of the OPL chip. Bank 127 holds the drums of channel 9, there
+`transpose` is the note which is played. The engine has a copy of this file built in, so the drivers are not needed.
+
+## Full version
+
+Analyzed with the German version 1.0. The archives start with `0x19` and have more entries, the formats are the same.
+
+| What | Shareware | Full version |
+|------|-----------|--------------|
+| `MAINDAT.WAR` below 188 | | same numbers |
+| fonts, AI, scripts, cursors, panel, title, effects | *n* | *n* + 49 |
+| music, logo video | 322, 373 | 379, 430 |
+| icons (forest, winter, wasteland) | 308 | 356, 357, 358 |
+| campaign maps, human and orc in turns | 192, 193 | 192 … 219 |
+| layouts: main menu, campaign | 33, 34 | 41, 43 |
+| layouts: game menu, end menu, question | 38, 40, 45 | 44, 46, 51 |
+| layouts: help, options, sound, preferences, speed, tips | | 45, 47, 48, 49, 50, 77 |
+| book of the humans and its palette (`REZDAT.WAR`) | 20, 19 | 28, 27 |
+| book of the orcs and its palette (`MAINDAT.WAR`) | 321, 319 | 370, 368 |
+| maps of the acts, human and orc in turns (`REZDAT.WAR`) | | 19 … 26, palettes 17 and 18 |
+| mission names and objectives (`STRDAT.WAR`) | 55 | 53: 0 … 27 objectives, 35 … 62 names |
+| briefings, names of the acts (`STRDAT.WAR`) | 66 | 64 … 91, 61 |
+
+Buildings have an own sprite for every tileset: those of the forest are 42 entries below the winter ones (gold mine
+43), the wasteland replaces farms (173, 174), lumber mills (175, 176) and the gold mine (179).
+
+The widgets (`REZDAT.WAR` 0 and 1) hold radio buttons at 19 and 21, check boxes at 24 and 26, the arrows of a
+slider at 35 and 38, its knob at 40 and its track at 44.
+
+### Sounds
+
+`SFXDAT.SUD` is an archive like the others. Entry 0 has the size of every sound, entry 1 the name of every sound
+(pairs of a category and a name, both zero terminated), and entry *n* + 2 is the sound *n* as a WAV file (8 bit,
+11025 Hz, mono). `MAINDAT.WAR` 432 is the click of a button, 433 and 434 (22050 Hz) are the sounds of an act for humans and orcs
+(433 found in a video, 434 *(assumed)*).
+
+The narrator of the briefings is in `SNDDAT.WAR` of the CD (22050 Hz, 8 bit): entry 0, 47 and 48 are dialogs, 2 and 3
+have other speech *(not identified)*, 4-45 are the briefings, first those of the human campaign, then those of the
+orcs, long texts are split into two entries. The assignments follow from the lengths of the recordings; entry 4 was found in a
+video and samples of both campaigns have been checked by ear.
+
+### Text of the commands
+
+The names of the commands in `STRDAT.WAR` 1 start with the hotkey and a byte for the kind of button; for some
+commands this byte is zero, so the label follows the end of the string which the offset table points to.
+
+## Sight
+
+A unit reveals the tiles around one tile in its middle (position + size / 2) with `|dx|, |dy| ≤ sight` and
+`dx² + dy² ≤ (sight + 1)²`. The minimap only shows tiles whose neighbours are all explored.
+
+## Walls
+
+Walls are tiles: `0x08xy` and `0x09xy` are walls of the humans and orcs, `x` depends on the neighbouring walls
+(0 … 13) and selects the tile group `0x80 + x` or `0x90 + x`. The groups `0x09`, `0x0A` hold a single block and
+`0x0B`, `0x0C` a wall which is surrounded by walls. Every group contains the intact, the damaged and the destroyed
+wall, separated by empty entries. Hit points and armor are those of the unit types 103 and 104.
+
+## Missiles
+
+`MAINDAT.WAR` 339 (arrow, five directions) and 340 (axe, three phases of five directions) in the full version,
+*(assumed)* 290 and 291 in the shareware version.
+
+## Minimap
+
+Every point shows one pixel of the terrain: the one at 7, 6 of its part of the tile (compared with a video of a
+32×32 map).
+
+## Open questions
+
+- the content of the `SNDDAT.WAR` of the shareware
+- the shapes of the fog of war: no data entry has been found, the engine builds them from arcs measured in the original
+- opcode `02` of the animation scripts
+- the second list and some variables of the computer player scripts
+- the other fields of the screen layouts
+- the other three tilesets and the data of the full version
+
+## Water, animals and building sites
+
+Observed in a video of the original:
+
+- The water moves by rotating ranges of the palette of the tileset: 38-47 and 240-244 one step every 200 ms, the
+  colour of an entry moves to the next one. 48-56 must not be rotated, the rocks use them.
+- Ships which lie still are drawn one pixel higher every second interval of about 1.7 s.
+- A building in the water starts with its own site: `MAINDAT.WAR` 263 harbor, 264 refinery *(assumed, the foundry
+  too)*, 265 oil platform. The second half of the construction shows frame 1 of the building.
+- Frame 2 of an oil platform is shown while a tanker is inside of it.
+- Unit 57 is the animal of the tileset: sprite 64 sheep (forest), 66 seal (winter), 65 pig (wasteland), icon 115.
+
+## Units of the later missions
+
+The sprites of the units follow their numbers only loosely, the table of the engine lists them. The buildings are
+those of the winter, the forest and wasteland ones are 42 entries before them (scout, guard and cannon towers 89, mage
+tower and temple of the damned 76, the dark portal 167 has only one look). Missiles around the arrow (339): 324
+lightning, 325 hammer, 326 dragon breath, 328 flame of daemons, 334 death knight, 338 bolt, 341 torpedo, 350 rock of a
+catapult, 353 the shadow of flying units. These assignments were made by looking at the pictures *(assumed)*.
+
+## What a mission allows
+
+A map may restrict building and training with an `ALOW` section: six arrays of 16 numbers of 32 bits, one number per
+player (units, spells at the start, allowed spells, spells in research, allowed upgrades, upgrades in research). The
+maps of the campaign have none. `WAR2.EXE` (full version) holds tables with 28 entries instead, one per campaign map,
+in the second object of its linear executable: units at address `0x820e0`, upgrades at `0x82150`, spells at `0x821c0`.
+The names of the unit bits follow the descriptions of the PUD format *(assumed)*, the table of the units is part of `war2.c`.
+
+## Multiplayer menus
+
+Layouts of `REZDAT.WAR` (records as in "Screen layouts"): 42 choice of the connection, 73 modem, 75 list of games,
+87 name, 80 lobby, 89 choice of a scenario, 70 message. Image 15 is the menu without the logo, used by the lobby.
+
+Tables of `STRDAT.WAR`: 5 connection, 36 modem, 38 list of games, 40 errors, 44 and 45 lobby and its values, 51 name,
+60 connection types, 62 scenario dialog, 63 filters and the names of the scenarios (strings 22 to 49).
+
+The 28 built in scenarios are the maps 220 to 247 of `MAINDAT.WAR`. Their start positions are the units 94 and 95.
+
+## The grid of ships, flyers and catapults
+
+Ships, flying units (not the daemon), catapults and ballistas use a grid of 2x2 tiles: they stand on even coordinates, cover four tiles and
+move two tiles at a time. Their size of 1x1 in the unit data counts in cells of this grid, and each pixel of a move
+command of their scripts is two pixels on the map. This fits the speeds of the data: a destroyer is then as fast as a
+footman, both have speed 10.
+
+The animation command `0E` of the flyers has two operands, which the engine does not use.
+
+## Fields and lists of the menus
+
+They have no widgets of their own: they show a part of the inside of frame 17 of the widgets (from 12,7, repeated every
+96 pixels) with a light edge. Rows of lists are 18 pixels high, lists and drop downs have a gray frame which turns
+yellow while they are in use.
