@@ -12,8 +12,8 @@ These engines are developed with full AI assistance. They may deviate from the o
 
 | Screenshot | Game | Engine |
 | :---: | --- | --- |
-| <a href="warcraft1/"><img src="warcraft1/screenshots/title.png" width="240" alt="Title screen of Warcraft: Orcs & Humans"></a> | **Warcraft: Orcs & Humans** (1994) | [warcraft1](warcraft1/) ([war1.c](warcraft1/war1.c)) |
-| <a href="victory/"><img src="victory/screenshots/title.png" width="240" alt="Title screen of Victory"></a> | **Victory** | [victory](victory/) ([victory.c](victory/victory.c)) |
+| <a href="warcraft1/"><img src="warcraft1/screenshots/title.png" width="240" alt="Title screen of Warcraft: Orcs & Humans"></a> | **Warcraft: Orcs & Humans** (Blizzard 1994) | [warcraft1](warcraft1/) ([war1.c](warcraft1/war1.c)) |
+| <a href="victory/"><img src="victory/screenshots/title.png" width="240" alt="Title screen of Victory"></a> | **Victory** (TopWare 1996) | [victory](victory/) ([victory.c](victory/victory.c)) |
 
 See the README in each game's directory for the required data files, building and controls.
 
