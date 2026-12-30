@@ -211,7 +211,9 @@ The data is organized as one table per property, indexed by the unit type:
 | 4096 | u8 | piercing damage |
 | 4206 | u8 | weapon upgrades count for the unit |
 | 4316 | u8 | armor upgrades count for the unit |
+| 4646 | u8 | ticks between two losses of units which do not live forever |
 | 4866 | u8 | action of the right mouse button, only for the 58 units: 1 attack, 2 move, 3 harvest, 4 haul oil, 5 demolish, 6 sail |
+| 5254 | u32 | flags: bit 0 land, 1 flying, 3 ship, 5 building, 8 worker, 12 hall, 15 undead, 17 magician, 19 can attack, 27 can be healed |
 
 ## Upgrade data
 
@@ -603,7 +605,52 @@ The orders `0x14` (at a target or an obstacle) and `0x15` (on a free tile) of `W
   there loses another 200, so that buildings lose 400.
 - The unit dies. The explosion is missile `0x17`: sprite 347 (full version), 16 frames.
 
-The speed of the explosion is *(assumed)*, and so is that a unit gives up if its target disappears on the way.
+Every frame of the explosion lasts 3 ticks. It is *(assumed)* that a unit gives up if its target disappears on the way.
+
+## Spells
+
+Read from `WAR2.EXE`. The bit is the one in the spell masks of the `ALOW` section, the order of a unit is `0x26` + bit for the
+bits 0 to 11 and `0x25` + bit for 13 to 19. The range is the longer side of the distance in tiles.
+
+| Bit | Spell | Caster | Mana | Range | Effect |
+|-----|-------|--------|------|-------|--------|
+| 0 | holy vision | paladin | 70 | map | shows the target and six places around it: 8 tiles north and south, 6 and 4 tiles diagonally |
+| 1 | healing | paladin | 6 per point | 6 | up to 40 hit points at once |
+| 3 | exorcism | paladin | 4 per point | 10 | takes hit points of the undead up to 3 tiles around the target |
+| 4 | flame shield | mage | 80 | 6 | five flames circle around a unit for 512 to 527 ticks, 4 damage every 16 ticks |
+| 5 | fireball | mage | 100 | 10 | 40 damage every 8 ticks, 5 times from the target on |
+| 6 | slow | mage | 50 | 10 | 1000 ticks, ends haste |
+| 7 | invisibility | mage | 200 | 6 | 2000 ticks, until the unit attacks or casts |
+| 8 | polymorph | mage | 200 | 10 | the unit becomes an animal |
+| 9 | blizzard | mage | 25 per wave | 12 | 5 shards fall 11 times on tiles of a 5×5 area, 10 damage |
+| 10 | eye of Kilrogg | ogre-mage | 70 | | creates unit type 45 |
+| 11 | bloodlust | ogre-mage | 50 | 6 | twice the damage for 1000 ticks |
+| 13 | raise dead | death knight | 50 per corpse | 6 | corpses up to 6 tiles around the target become skeletons (55) |
+| 14 | death coil | death knight | 100 | 10 | takes 50 hit points of the units in a 5×5 area and gives them to the caster |
+| 15 | whirlwind | death knight | 100 | 12 | strolls around for 2400 ticks, 4 damage every 6 ticks |
+| 16 | haste | death knight | 50 | 6 | 1000 ticks, ends slow |
+| 17 | unholy armor | death knight | 100 | 6 | nothing hurts the unit for 500 ticks, but it loses half of its hit points |
+| 18 | runes | ogre-mage | 200 | 10 | 5 traps in a cross for 2048 ticks, 50 damage, a fifth of 40 mana for each |
+| 19 | death and decay | death knight | 25 per wave | 12 | 5 clouds in a 5×5 area, 10 times 10 damage |
+
+- Holy vision, fireball, eye of Kilrogg and death coil are known from the start, the others are researched.
+- Magicians start with 85 mana and get one point every 40 ticks up to 255. Eyes and skeletons start with 255 and lose one
+  every 3 or 100 ticks (offset 4646 of the unit data), then 5 hit points each time.
+- Blizzard and death and decay are repeated until the mana is used up.
+- Damage of an area ignores armor and hits own units too, but not the caster. With `d` as the larger square of the distance in
+  pixels to the center of the unit: all of it below `0x200`, a quarter below `0x700`. The result is half of the damage plus a
+  random part up to the other half. Walls on the four tiles around lose a quarter.
+- Haste halves the waits `07`, `08` and `0c` of the animation scripts, slow doubles `07`, `09` and `0c`.
+- Sappers with invisibility or unholy armor die at once.
+
+In the full version missile type `n` has the sprite 324 + `n`: 2 fireball, 4 flame, 5 blizzard, 6 decay, 8 exorcism, 9 healing,
+`0a` death coil, `0b` rune, `0c` whirlwind, `16` the sparks of the other spells. Entry 323 holds five uncompressed signs for
+enchanted units: bloodlust, haste, slow, invisibility and unholy armor. Entry 120 holds the corpses, 69 the skeleton, 37 the eye.
+The sounds are the resources 98 to 114 of `SFXDAT.SUD`.
+
+The radius of the places shown by holy vision (9 tiles) and how long they are shown (100 ticks) are *(assumed)*. The computers use the conditions of the original,
+but look for a target once per second, and try again after 30 seconds if they could not reach it *(assumed)*. The rules of
+invisible casters have been left out.
 
 ## Multiplayer menus
 

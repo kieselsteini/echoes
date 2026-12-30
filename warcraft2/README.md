@@ -21,6 +21,8 @@ The pictures show the German full version.
 | ![Menu which sets up an own scenario](screenshots/custom.png) | ![Main menu](screenshots/menu.png) |
 | **A computer opponent at the coast** | **A computer opponent with its army** |
 | ![Town of a computer player with shipyard and foundry](screenshots/custom-coast.png) | ![Town of a computer player with ogres and catapults](screenshots/custom-army.png) |
+| **Magicians attack a fortress** | |
+| ![Mages cast fireball and blizzard on an orc fortress](screenshots/spells.png) | |
 
 ## Features
 
@@ -28,6 +30,7 @@ The pictures show the German full version.
 - Own scenarios on the 28 built in maps against up to seven allied computer opponents
 - Multiplayer for up to eight players over TCP/IP, with a search in the local network
 - Land units, ships and flying units, oil, upgrades of units and buildings
+- All 18 spells of mages, death knights, paladins and ogre-magi with mana and research, cast by the computers too
 - Dwarven demolition squads and goblin sappers, which blow holes into walls, forests and rocks
 - Sound effects, voices and FM-synthesized music
 - Original 640x480 picture in a resizable window or fullscreen
@@ -115,17 +118,18 @@ once more.
 | `you pitiful worm` | the mission is lost |
 | `never a winner` | the mission neither ends with victory nor with defeat (switch) |
 | `disco` | plays another song (switch) |
+| `every little thing she does` | magicians always have all of their mana (switch) |
 | `tigerlily` | allows to jump to a mission with `human 1` to `human 14` and `orc 1` to `orc 14` (full version) |
 
 Not available yet: `deck me out` (all upgrades), and because the engine does not have what they act on:
-`every little thing she does` (spells), `noglues` (magic traps), `there can be only one` (end of the campaign).
+`noglues` (magic traps), `there can be only one` (end of the campaign).
 
 ## Own scenarios
 
 "eigenes Szenario" of the menu for one player (full version only) starts one of the 28 built in scenarios against up to
 seven computers. Side, resources, landscape, starting units and the number of opponents can be chosen. All computers
-work together against the player: they found a town, research upgrades, build ships and flying units and attack. They
-do not yet carry troops over the water or cast spells.
+work together against the player: they found a town, research upgrades, build ships and flying units and attack. Their
+magicians cast the spells they know. They do not yet carry troops over the water.
 
 Blacksmith, lumber mill, foundry and church research upgrades. The buttons of the units change with the weapons and
 shields, the yellow numbers show what has been gained.
@@ -159,7 +163,7 @@ tried on one machine.
 
 ## Not yet there
 
-Saving and loading, the hotkey help, the credits, the intro videos of the CD, spells and their research, patrol, stand
+Saving and loading, the hotkey help, the credits, the intro videos of the CD, patrol, stand
 ground, repair, splash damage, submerged submarines and the goals of the missions after the third one. The "Warcraft I" mouse control is a guess: the right button gives no
 orders there.
 

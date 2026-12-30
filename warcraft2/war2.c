@@ -73,12 +73,14 @@ enum {
 	UNIT_WALL = 103, // walls are tiles, but the unit data has their strength (103 humans, 104 orcs)
 	MISSILES_MAX = 128, MISSILE_SPEED = 12, // arrows and axes, pixels of a flight for every tick
 	UNIT_TYPES = 110,
+	EFFECTS_MAX = 200, RUNES_MAX = 50, RUNE_TICKS = 2048, RUNE_DAMAGE = 50, RUNE_FLASH = 256, // the runes can be seen for a moment now and then
+	MANA_START = 85, MANA_MAX = 255, MANA_TICKS = 40, // ticks for one more point
 	UPGRADES = 52, // the last ones are spells
 	UPGRADE_SIZE = 780, // bytes of the upgrade data
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 4,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 5,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
@@ -110,6 +112,7 @@ enum {
 
 	UNIT_PEASANT = 2, UNIT_PEON = 3, UNIT_MINE = 92,
 	UNIT_TANKER = 26, UNIT_DESTROYER = 30, UNIT_ZULJIN = 53, UNIT_SHIPYARD = 72, UNIT_FOUNDRY = 78, UNIT_REFINERY = 84, UNIT_PLATFORM = 86,
+	UNIT_EYE = 45, UNIT_SKELETON = 55, UNIT_CORPSE = 105, // made by spells, the corpse is only used for its scripts
 	UNIT_CRITTER = 57, // sheep, seals and pigs
 	UNIT_TRANSPORT = 28, UNIT_GRYPHON = 42, UNIT_DRAGON = 43, UNIT_DAEMON = 56, UNIT_PORTAL = 101,
 	CARGO_MAX = 6, TOWER_RELOAD = 60, SHADOW_DEPTH = 32, // pixels of the shadow below a flyer
@@ -128,6 +131,7 @@ enum {
 	PLAYER_COLOR = 208, // first of the four palette entries of a player color
 };
 
+static const uint32_t SPELLS_KNOWN = 1 << 0 | 1 << 5 | 1 << 10 | 1 << 14; // vision, fireball, eye and death coil need no research
 static const uint32_t SMK_NODE = 0x80000000; // marks an inner node of a Huffman tree
 
 // entries of the archives
@@ -136,8 +140,9 @@ enum {
 	RES_UPGRADE_DATA = 1, // time, cost and icon of the upgrades
 	TILES_FOREST = 5, TILES_ROCKS = 6, // tables of a tileset: how the forest and the rocks look after a part is gone
 	SCENERY_STUMP = 25, SCENERY_CLEARED = 0x1000, // entry and flag of these tables
-	BLAST_DAMAGE = 200, BLAST_FRAMES = 16, BLAST_TICKS = 2, // demolition, what survives is hit again
+	BLAST_DAMAGE = 200, BLAST_FRAMES = 16, BLAST_TICKS = 3, // demolition, what survives is hit again
 	RES_CARRY_LUMBER = 122, RES_CARRY_GOLD = 124, // workers with goods, the peon follows the peasant
+	RES_CORPSES = 120,
 	RES_RESOURCES = 187,
 	REZ_WIDGETS = 0, // REZDAT
 	REZ_MENU = 13, REZ_MENU_PAL = 14,
@@ -192,13 +197,13 @@ enum { ACT_NONE, ACT_SINGLE, ACT_CAMPAIGN, ACT_REPLAY, ACT_EXIT, ACT_HUMAN, ACT_
 	ACT_HELP, ACT_OPTIONS, ACT_SOUND, ACT_SPEED, ACT_PREFS, ACT_OK, ACT_CANCEL, ACT_TIPS, ACT_NEXT_TIP, ACT_OBJECTIVES, ACT_CUSTOM };
 enum { CONTROL_CHECK, CONTROL_RADIO, CONTROL_SLIDER };
 // cheats of the original game which stay active until they are typed again
-enum { CHEAT_GOD = 1, CHEAT_BUILD = 2, CHEAT_HATCHET = 4, CHEAT_SIGHT = 8, CHEAT_NEVER = 16, CHEAT_DISCO = 32, CHEAT_LEVELS = 64 };
+enum { CHEAT_GOD = 1, CHEAT_BUILD = 2, CHEAT_HATCHET = 4, CHEAT_SIGHT = 8, CHEAT_NEVER = 16, CHEAT_DISCO = 32, CHEAT_LEVELS = 64, CHEAT_MAGIC = 128 };
 
 enum { DIALOG_NONE, DIALOG_MENU, DIALOG_END, DIALOG_ASK, DIALOG_VICTORY, DIALOG_DEFEAT,
 	DIALOG_HELP, DIALOG_OPTIONS, DIALOG_SOUND, DIALOG_SPEED, DIALOG_PREFS, DIALOG_TIPS, DIALOG_OBJECTIVES };
-enum { ORDER_STOP, ORDER_MOVE, ORDER_ATTACK, ORDER_HARVEST, ORDER_RETURN, ORDER_BUILD, ORDER_DEPOT, ORDER_WALL, ORDER_BOARD, ORDER_ABOARD, ORDER_DEMOLISH };
+enum { ORDER_STOP, ORDER_MOVE, ORDER_ATTACK, ORDER_HARVEST, ORDER_RETURN, ORDER_BUILD, ORDER_DEPOT, ORDER_WALL, ORDER_BOARD, ORDER_ABOARD, ORDER_DEMOLISH, ORDER_CAST };
 enum { TEXT_YELLOW, TEXT_WHITE, TEXT_GAME, TEXT_BOOK, TEXT_ACT }; // TEXT_GAME depends on the race, TEXT_BOOK is grey
-enum { COMMAND_NONE, COMMAND_SMART, COMMAND_MOVE, COMMAND_STOP, COMMAND_ATTACK, COMMAND_HARVEST, COMMAND_RETURN, COMMAND_PAGE, COMMAND_PLACE, COMMAND_TRAIN, COMMAND_CANCEL, COMMAND_UNLOAD, COMMAND_UPGRADE, COMMAND_RESEARCH, COMMAND_DEMOLISH, COMMAND_UNUSED };
+enum { COMMAND_NONE, COMMAND_SMART, COMMAND_MOVE, COMMAND_STOP, COMMAND_ATTACK, COMMAND_HARVEST, COMMAND_RETURN, COMMAND_PAGE, COMMAND_PLACE, COMMAND_TRAIN, COMMAND_CANCEL, COMMAND_UNLOAD, COMMAND_UPGRADE, COMMAND_RESEARCH, COMMAND_DEMOLISH, COMMAND_CAST, COMMAND_UNUSED };
 // variables of the computer scripts, the other ones are not understood yet
 enum {
 	AI_ATTACK = 0x09, AI_ATTACK_SEA = 0x0a, AI_ATTACK_AIR = 0x0b, // set to send these units to an attack
@@ -215,6 +220,10 @@ enum { ANIM_NONE, ANIM_DIE, ANIM_STILL, ANIM_MOVE, ANIM_ATTACK, ANIM_NOTHING }; 
 enum { ARC_MAIN, ARC_REZ, ARC_SND, ARC_STR, ARC_MUD, ARC_SPEECH, ARC_COUNT };
 
 static const char *ARCHIVES[ARC_COUNT] = { "MAINDAT.WAR", "REZDAT.WAR", "SNDDAT.WAR", "STRDAT.WAR", "MUDDAT.CUD", "SNDDAT.WAR" };
+
+// the spells in the order of their bits in the ALOW section of a map, where 2 and 12 are not used by the game
+enum { SPELL_VISION, SPELL_HEALING, SPELL_EXORCISM = 3, SPELL_FLAME_SHIELD, SPELL_FIREBALL, SPELL_SLOW, SPELL_INVISIBILITY, SPELL_POLYMORPH, SPELL_BLIZZARD,
+	SPELL_EYE, SPELL_BLOODLUST, SPELL_RAISE_DEAD = 13, SPELL_DEATH_COIL, SPELL_WHIRLWIND, SPELL_HASTE, SPELL_UNHOLY_ARMOR, SPELL_RUNES, SPELL_DECAY, SPELLS };
 
 // a block of memory
 typedef struct blob_t {
@@ -298,6 +307,9 @@ typedef struct unit_t {
 	uint16_t pc; // position inside of the animation script
 	uint8_t anim, sleep, frame;
 	uint8_t color; // of the side which it belonged to first
+	uint8_t spell, mana, pulse; // the spell of the order, pulse counts the ticks until the mana changes
+	uint8_t pause; // seconds until a computer tries a spell again after a failure
+	int16_t invisible, armored, bloodlust, haste, shield; // ticks until a spell ends, a negative haste is a slow unit
 } unit_t;
 
 // a button for the selected units
@@ -314,6 +326,7 @@ typedef struct missile_t {
 	float x, y; // position on the map in pixels
 	unit_t from;
 	int source, target, age;
+	int power; // hit points which it takes, 0 for the damage of the unit
 	uint8_t target_type, target_owner;
 	bool wall; // aimed at the wall on a tile
 	int16_t tx, ty;
@@ -325,6 +338,19 @@ typedef struct blast_t {
 	int x, y, age; // center on the map in pixels
 } blast_t;
 
+// something of a spell on the map: only a picture or something which hurts everything around it
+typedef struct effect_t {
+	bool used;
+	uint8_t kind, target_type, target_owner;
+	int age, count, target; // count is the rest of its life
+	float x, y, gx, gy, left; // center, goal or direction, and the rest of the way
+	int source; // the caster is copied because he may die before
+	unit_t from;
+} effect_t;
+
+// runes explode below the first unit which steps on them
+typedef struct trap_t { int16_t x, y, left; } trap_t;
+
 // a computer player which follows a script
 typedef struct computer_t {
 	bool active;
@@ -335,7 +361,7 @@ typedef struct computer_t {
 } computer_t;
 
 // what a player orders, this is the only way to change a running game
-enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH };
+enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH, DO_CAST };
 typedef struct action_t {
 	uint8_t kind, player, arg, count; // arg is a command or a type
 	int16_t x, y, target; // a position in pixels or tiles
@@ -476,11 +502,14 @@ static struct state_t {
 		unit_t unit[UNITS_MAX];
 		missile_t missile[MISSILES_MAX];
 		blast_t blast[MISSILES_MAX];
+		effect_t effect[EFFECTS_MAX];
+		trap_t rune[RUNES_MAX];
+		uint32_t spells[PLAYERS]; // which ones a player knows
 		int wall_hp[2], wall_armor[2];
 		bool rescue[16]; // these players wait to be rescued
 		uint8_t wall_damage[MAP_MAX * MAP_MAX];
 		int selected, select[SELECT_MAX];
-		int page, place, targeting, dialog; // state of the command buttons
+		int page, place, targeting, spell, dialog; // state of the command buttons
 		int question; // texts of the question which is asked
 		int gold[PLAYERS], lumber[PLAYERS], oil[PLAYERS];
 		int player; // the human player
@@ -1493,7 +1522,11 @@ typedef struct info_t {
 	uint16_t sprite, icon;
 	int size, hp, armor, basic, pierce, range, sight, react_computer, react_human, gold, lumber, time, oil, box; // box is the size of the selection
 	bool arms, plates; // better weapons and armor work for this unit
+	uint32_t flags;
+	int decay; // ticks between two losses of a unit which does not live forever
 } info_t;
+
+enum { FLAG_WORKER = 1 << 8, FLAG_UNDEAD = 1 << 15, FLAG_MAGIC = 1 << 17, FLAG_FIGHTER = 1 << 19, FLAG_ORGANIC = 1 << 27 };
 
 static info_t RESEARCH[UPGRADES]; // only the icon, the time and the costs are used
 static uint32_t RESEARCH_BIT[UPGRADES]; // permission of a map
@@ -1550,6 +1583,8 @@ static info_t INFO[] = {
 	{ .type = 42, .sprite = 35, .icon = 30 }, // gryphon
 	{ .type = 43, .sprite = 36, .icon = 31 }, // dragon
 	{ .type = 56, .sprite = 70, .icon = 37 }, // daemon
+	{ .type = 45, .sprite = 37, .icon = 111 }, // eye of Kilrogg
+	{ .type = 55, .sprite = 69, .icon = 114 }, // skeleton
 	{ .type = 62, .sprite = 138, .icon = 62 }, // church
 	{ .type = 63, .sprite = 139, .icon = 63 }, // altar of storms
 	{ .type = 66, .sprite = 146, .icon = 56 }, // stables
@@ -1579,7 +1614,7 @@ static info_t INFO[] = {
 };
 
 static bool is_naval(const int type) { return (type >= 26 && type <= 33) || type == 38 || type == 39; }
-static bool is_flyer(const int type) { return (type >= 40 && type <= 43) || type == UNIT_DAEMON; }
+static bool is_flyer(const int type) { return (type >= 40 && type <= 43) || type == UNIT_DAEMON || type == UNIT_EYE; }
 static bool is_siege(const int type) { return type == 4 || type == 5; } // ballista and catapult
 static bool is_sapper(const int type) { return type == 14 || type == 15; } // demolition squad and sappers
 // ships, flying units and catapults move on a grid of 2x2 tiles, the daemon walks like everybody else
@@ -1615,6 +1650,8 @@ static void load_unit_data(const blob_t chunk) {
 		u->pierce = (int)rd8(d, 4096 + t);
 		u->arms = rd8(d, 4206 + t) != 0;
 		u->plates = rd8(d, 4316 + t) != 0;
+		u->decay = (int)rd8(d, 4646 + t);
+		u->flags = rd32(d, 5254 + t * 4);
 	}
 }
 
@@ -1664,7 +1701,9 @@ static bool is_archer(const int type) { return type == 8 || type == 9 || type ==
 
 // The upgrades in the order of the data. Those of one kind follow each other: two steps for humans, then two for orcs.
 enum { UP_SWORDS = 0, UP_ARROWS = 4, UP_SHIELDS = 8, UP_CANNONS = 12, UP_HULLS = 16, UP_SIEGE = 20,
-	UP_RANGERS = 24, UP_LONGBOW, UP_SCOUTING, UP_MARKSMEN, UP_BERSERKERS, UP_LIGHT_AXES, UP_ORC_SCOUTING, UP_REGENERATION, UP_OGRE_MAGES, UP_PALADINS };
+	UP_RANGERS = 24, UP_LONGBOW, UP_SCOUTING, UP_MARKSMEN, UP_BERSERKERS, UP_LIGHT_AXES, UP_ORC_SCOUTING, UP_REGENERATION, UP_OGRE_MAGES, UP_PALADINS,
+	UP_HEALING = 35, UP_EXORCISM, UP_FLAME_SHIELD, UP_SLOW = 39, UP_INVISIBILITY, UP_POLYMORPH, UP_BLIZZARD, UP_BLOODLUST = 44, UP_RAISE_DEAD,
+	UP_WHIRLWIND = 47, UP_HASTE, UP_UNHOLY_ARMOR, UP_RUNES, UP_DECAY };
 
 static bool has_upgrade(const int owner, const int id) { return state.game.researched[owner & 15] >> id & 1; }
 // how many steps of a kind are finished, nobody has those of both races
@@ -1904,6 +1943,13 @@ static int unit_sprite(const info_t *type) {
 	return type->sprite - back; // forest
 }
 
+// new magicians have some mana, units which do not live forever start with all of it and lose it
+static void start_magic(unit_t *u) {
+	const info_t *type = unit_info(u);
+	u->mana = type->flags & FLAG_MAGIC ? MANA_START : type->decay ? MANA_MAX : 0;
+	u->pulse = (uint8_t)(type->flags & FLAG_MAGIC ? MANA_TICKS : type->decay);
+}
+
 static int add_unit(const int type, const int owner, const int x, const int y) {
 	auto g = &state.game;
 	int i = 0;
@@ -1923,6 +1969,7 @@ static int add_unit(const int type, const int owner, const int x, const int y) {
 	}
 	g->unit[i] = (unit_t){ .used = true, .type = (uint8_t)type, .owner = (uint8_t)owner, .color = (uint8_t)owner, .x = (int16_t)px, .y = (int16_t)py, .hp = info(type)->hp, .dir = 4, .target = -1, .mine = -1 };
 	if (type < 58) set_anim(&g->unit[i], ANIM_STILL); // only units are animated
+	start_magic(&g->unit[i]);
 	occupy(i, true);
 	return i;
 }
@@ -2016,7 +2063,7 @@ static int food_used(const int owner) {
 	int n = 0;
 	for (int i = 0; i < state.game.units; i++) {
 		const unit_t *u = &state.game.unit[i];
-		if (u->used && u->owner == owner && !u->dying) n += !is_building(u->type) + (u->train && !is_building(u->train - 1));
+		if (u->used && u->owner == owner && !u->dying) n += (!is_building(u->type) && u->type != UNIT_EYE && u->type != UNIT_SKELETON) + (u->train && !is_building(u->train - 1));
 	}
 	return n;
 }
@@ -2152,6 +2199,13 @@ static const research_t RESEARCHES[] = {
 	{ 78, 0, { UP_CANNONS, UP_CANNONS + 2 }, 2, { 283, 283 } },
 	{ 78, 1, { UP_HULLS, UP_HULLS + 2 }, 2, { 284, 284 } },
 	{ 62, 0, { UP_PALADINS, UP_OGRE_MAGES }, 1, { 318, 319 } },
+	{ 62, 0, { UP_HEALING, UP_BLOODLUST }, 1, { 333, 337 } }, // the spells
+	{ 62, 1, { UP_EXORCISM, UP_RUNES }, 1, { 335, 330 } },
+	{ 80, 1, { UP_SLOW, UP_HASTE }, 1, { 322, 328 } },
+	{ 80, 2, { UP_FLAME_SHIELD, UP_RAISE_DEAD }, 1, { 321, 339 } },
+	{ 80, 3, { UP_INVISIBILITY, UP_WHIRLWIND }, 1, { 323, 331 } },
+	{ 80, 4, { UP_POLYMORPH, UP_UNHOLY_ARMOR }, 1, { 324, 329 } },
+	{ 80, 5, { UP_BLIZZARD, UP_DECAY }, 1, { 325, 326 } },
 };
 
 // the next step of an entry which a player can research, -1 if there is none
@@ -2160,9 +2214,11 @@ static int next_upgrade(const int owner, const research_t *r) {
 	int id = r->id[side_of(owner) & 1], left = r->steps;
 	while (left && has_upgrade(owner, id)) { id++; left--; }
 	if (!left || !RESEARCH[id].icon) return -1;
-	const uint32_t allowed = r->house == 62 ? g->spells_allowed[owner] : g->upgrades_allowed[owner];
+	const uint32_t allowed = r->house == 62 || r->house == 80 ? g->spells_allowed[owner] : g->upgrades_allowed[owner];
 	if (!(allowed & RESEARCH_BIT[id])) return -1;
 	if (id == UP_RANGERS || id == UP_BERSERKERS) { if (!has_building(owner, 88) && !has_building(owner, 90)) return -1; } // a keep
+	else if ((id == UP_HEALING || id == UP_EXORCISM) && !has_upgrade(owner, UP_PALADINS)) return -1;
+	else if ((id == UP_BLOODLUST || id == UP_RUNES) && !has_upgrade(owner, UP_OGRE_MAGES)) return -1;
 	else if (id > UP_RANGERS && id < UP_OGRE_MAGES && !has_upgrade(owner, id < UP_BERSERKERS ? UP_RANGERS : UP_BERSERKERS)) return -1;
 	for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner == owner && g->unit[i].research == id + 1) return -1; // in another building
 	return id;
@@ -2184,6 +2240,7 @@ static void start_research(const int i, const int id) {
 static void finish_research(const int owner, const int id) {
 	auto g = &state.game;
 	g->researched[owner] |= 1ull << id;
+	if (id >= UP_HEALING) g->spells[owner] |= RESEARCH_BIT[id];
 	for (int i = 0; i < g->units; i++) {
 		unit_t *u = &g->unit[i];
 		if (!u->used || u->dying || u->owner != owner) continue;
@@ -2192,6 +2249,7 @@ static void finish_research(const int owner, const int id) {
 		if (type == u->type) continue;
 		u->hp += info(type)->hp - unit_info(u)->hp;
 		u->type = (uint8_t)type;
+		start_magic(u);
 		const int anim = u->anim;
 		u->anim = ANIM_NONE; set_anim(u, anim); // it has scripts of its own
 	}
@@ -2220,6 +2278,7 @@ enum {
 	SFX_PLACE_ERROR = 2, SFX_PLACE = 3, SFX_CONSTRUCTION = 4,
 	SFX_WORK_DONE = 41, SFX_WORKER_DONE = 42, SFX_READY = 43, SFX_HELP = 45, SFX_DEATH = 49,
 	SFX_COLLAPSE = 52, SFX_CHOP = 56, SFX_SWORD = 60, SFX_ARROW = 66, SFX_FARM = 74, SFX_MINE = 76, SFX_AXE = 77,
+	SFX_SPELLS = 98, // followed by the spells in the order of their names in the data
 	SFX_WORKER_ATTACK = 81, SFX_LUMBER_MILL = 84, SFX_PEON_READY = 114,
 	SFX_CLICK = 432, SFX_ACT = 433, // MAINDAT, the sound of an act for humans and orcs
 };
@@ -2279,6 +2338,9 @@ static void speak(const unit_t *u, const int kind) {
 	} else if (u->type == UNIT_PEASANT) line = (speech_t[]){ { 270, 4, 1 }, { 263, 7, 1 }, { 274, 4, 1 } }[kind];
 	else if (plain_type(u->type) == 8) line = (speech_t[]){ { 140, 4, 1 }, { 136, 3, 1 }, { 144, 4, 1 } }[kind];
 	else if (plain_type(u->type) == 9) line = (speech_t[]){ { 247, 3, 1 }, { 243, 3, 1 }, { 250, 3, 1 } }[kind];
+	else if (u->type == 10) line = (speech_t[]){ { 257, 3, 1 }, { 253, 3, 1 }, { 260, 3, 1 } }[kind];
+	else if (u->type == 11) line = (speech_t[]){ { 120, 2, 1 }, { 116, 3, 1 }, { 122, 3, 1 } }[kind];
+	else if (u->type == 13) line = (speech_t[]){ { 212, 4, 1 }, { 208, 3, 1 }, { 216, 3, 1 } }[kind];
 	else if (u->type == 14) line = (speech_t[]){ { 129, 2, 1 }, { 125, 3, 1 }, { 131, 5, 1 } }[kind];
 	else if (u->type == 15) line = (speech_t[]){ { 159, 4, 1 }, { 155, 3, 1 }, { 163, 4, 1 } }[kind];
 	else {
@@ -2312,7 +2374,7 @@ static void sound_selection(void) {
 static void sound_ready(const unit_t *u) {
 	if (u->owner != state.game.player) return;
 	if (is_naval(u->type)) { voice_over(SFX_SHIP_READY + (u->type & 1)); return; }
-	voice_over(u->type == UNIT_PEASANT ? 262 : u->type == UNIT_PEON ? SFX_PEON_READY : u->type == 8 ? 139 : u->type == 9 ? 246 : u->type == 14 ? 128 : u->type == 15 ? 158 : SFX_READY + (u->type & 1));
+	voice_over(u->type == UNIT_PEASANT ? 262 : u->type == UNIT_PEON ? SFX_PEON_READY : u->type == 8 ? 139 : u->type == 9 ? 246 : u->type == 14 ? 128 : u->type == 15 ? 158 : u->type == 10 ? 256 : u->type == 11 ? 119 : u->type == 13 ? 211 : SFX_READY + (u->type & 1));
 }
 
 static void sound_work_done(void) { voice_over(state.game.race ? SFX_WORK_DONE : SFX_WORKER_DONE); }
@@ -2323,6 +2385,7 @@ static void sound_hit(const unit_t *a) {
 	else if (a->type == 8 || a->type == 18) play_sound(SFX_ARROW);
 	else if (a->type == 9 || a->type == 19) play_sound(SFX_AXE);
 	else if (is_worker(a->type)) play_sound(SFX_WORKER_ATTACK);
+	else if (a->type == 10 || a->type == 11) play_sound(SFX_SPELLS + (a->type == 10 ? 13 : 14)); // lightning and touch of darkness
 	else play_sound(SFX_SWORD + SDL_rand(3));
 }
 
@@ -2346,6 +2409,9 @@ static bool are_enemies(const unit_t *a, const unit_t *b) {
 	if (!is_human(a->owner) && !is_human(b->owner)) return false; // all computer players fight together
 	return a->owner != b->owner && a->owner != NEUTRAL && b->owner != NEUTRAL;
 }
+
+// units of others which nobody can see
+static bool is_unseen(const unit_t *u, const int owner) { return u->invisible && u->owner != owner; }
 
 // walk one tile towards the goal, false if there is no way
 static bool walk(const int i, const int x, const int y, const int size, const int range) {
@@ -2385,7 +2451,7 @@ static int find_enemy(const unit_t *u, int radius) {
 	for (int i = 0; i < state.game.units; i++) {
 		const unit_t *e = &state.game.unit[i];
 		if (!e->used || e->hidden || e->dying || !are_enemies(u, e)) continue;
-		if (!can_attack(u, e)) continue;
+		if (!can_attack(u, e) || is_unseen(e, u->owner)) continue;
 		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
 		if (d <= radius) { radius = d - 1; best = i; }
 	}
@@ -2435,18 +2501,9 @@ static int missile_sprite(const int type) {
 	return type == 8 || type == 18 ? ids->arrow : type == 9 || type == 19 || type == UNIT_ZULJIN ? ids->axe : 0;
 }
 
-// take hit points from a unit, a and source are the attacker as in damage()
-static void hurt(const unit_t *a, const int source, const int i, int hit) {
+// a unit dies or a building collapses
+static void kill(const int i) {
 	unit_t *t = &state.game.unit[i];
-	if (state.game.cheats & CHEAT_GOD) { // the own units cannot be hurt and kill with one hit
-		if (t->owner == state.game.player) return;
-		if (a->owner == state.game.player) hit = t->hp;
-	}
-	sound_help(a, t);
-	t->hp -= hit;
-	// idle soldiers fight back
-	if (!is_building(t->type) && !is_worker(t->type) && t->order == ORDER_STOP && source >= 0 && can_attack(t, &state.game.unit[source])) set_order(t, ORDER_ATTACK, t->x, t->y, source);
-	if (t->hp > 0) return;
 	t->hp = 0;
 	sound_death(t);
 	if (is_building(t->type)) {
@@ -2458,13 +2515,29 @@ static void hurt(const unit_t *a, const int source, const int i, int hit) {
 	} else { occupy(i, false); t->dying = 1; t->timer = 0; t->target = -1; t->ox = t->oy = 0; set_anim(t, ANIM_DIE); }
 }
 
+// take hit points from a unit, a and source are the attacker as in damage()
+static void hurt(const unit_t *a, const int source, const int i, int hit) {
+	unit_t *t = &state.game.unit[i];
+	if (t->armored) return; // nothing hurts it
+	if (state.game.cheats & CHEAT_GOD) { // the own units cannot be hurt and kill with one hit
+		if (t->owner == state.game.player) return;
+		if (a->owner == state.game.player) hit = t->hp;
+	}
+	if (a->owner != t->owner) sound_help(a, t);
+	t->hp -= hit;
+	// idle soldiers fight back
+	if (!is_building(t->type) && !is_worker(t->type) && t->order == ORDER_STOP && source >= 0 && can_attack(t, &state.game.unit[source])) set_order(t, ORDER_ATTACK, t->x, t->y, source);
+	if (t->hp <= 0) kill(i);
+}
+
 // a unit hits, source is its index or -1 if it is gone meanwhile
 static void damage(const unit_t *a, const int source, const int i) {
 	unit_t *t = &state.game.unit[i];
 	if (is_inert(t->type)) return;
 	const info_t *from = unit_info(a);
 	const int armor = unit_info(t)->armor + extra_armor(t);
-	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce + extra_damage(a);
+	const int rage = a->bloodlust ? 2 : 1, basic = from->basic * rage;
+	int hit = (basic > armor ? basic - armor : 0) + (from->pierce + extra_damage(a)) * rage;
 	hit -= sim_rand(hit / 2 + 1);
 	if (!missile_sprite(a->type) && !((state.game.cheats & CHEAT_GOD) && t->owner == state.game.player)) sound_hit(a);
 	hurt(a, source, i, hit);
@@ -2478,8 +2551,8 @@ static void unit_center(const unit_t *u, float *x, float *y) {
 
 static void hit_wall(const unit_t *a, int x, int y);
 
-// send an arrow or axe to a unit or, without a target, to the wall on a tile
-static void shoot(const int source, const int target, const int tx, const int ty) {
+// send an arrow or axe to a unit or, without a target, to the wall on a tile, the result is its index or -1
+static int shoot(const int source, const int target, const int tx, const int ty) {
 	auto g = &state.game;
 	const unit_t *a = &g->unit[source];
 	for (int i = 0; i < MISSILES_MAX; i++) {
@@ -2489,11 +2562,12 @@ static void shoot(const int source, const int target, const int tx, const int ty
 		if (target >= 0) { m->target_type = g->unit[target].type; m->target_owner = g->unit[target].owner; }
 		unit_center(a, &m->x, &m->y);
 		sound_hit(a);
-		return;
+		return i;
 	}
 	// too many of them in the air
 	if (target >= 0) damage(a, source, target);
 	else hit_wall(a, tx, ty);
+	return -1;
 }
 
 // the point a missile flies to, false if there is nothing to hit anymore
@@ -2505,6 +2579,12 @@ static bool missile_goal(const missile_t *m, float *x, float *y) {
 	const unit_t *t = &state.game.unit[m->target];
 	unit_center(t, x, y);
 	return t->used && !t->dying && !t->hidden && t->type == m->target_type && t->owner == m->target_owner;
+}
+
+// the index of a unit if it is still the one which has been copied, otherwise -1
+static int living(const int i, const unit_t *copy) {
+	const unit_t *u = &state.game.unit[SDL_max(i, 0)];
+	return i >= 0 && u->used && !u->dying && u->type == copy->type && u->owner == copy->owner ? i : -1;
 }
 
 // missiles follow their target and hurt it when they arrive
@@ -2520,14 +2600,25 @@ static void update_missiles(void) {
 		if (d > MISSILE_SPEED) { m->x += dx * MISSILE_SPEED / d; m->y += dy * MISSILE_SPEED / d; continue; }
 		m->used = false;
 		if (m->wall) { hit_wall(&m->from, m->tx, m->ty); continue; }
-		const unit_t *a = &g->unit[m->source];
-		const bool alive = a->used && !a->dying && a->type == m->from.type && a->owner == m->from.owner;
-		damage(&m->from, alive ? m->source : -1, m->target);
+		if (m->power) hurt(&m->from, living(m->source, &m->from), m->target, m->power);
+		else damage(&m->from, living(m->source, &m->from), m->target);
 	}
 }
 
 static int approach(const int value, const int step) {
 	return value > 0 ? value - SDL_min(value, step) : value + SDL_min(-value, step);
+}
+
+static void cast_spell(int i);
+
+// The dead of the armies lie around for a while and ships leave traces in the water. The scripts for humans, orcs and
+// ships follow each other, this is why they do not match the animations of the units.
+static bool leave_corpse(unit_t *u) {
+	const int type = plain_type(u->type);
+	if (u->dying > 1 || !(type < 4 || (type >= 6 && type <= 9) || is_naval(type))) return false;
+	u->dying = 2;
+	u->pc = script_start(UNIT_CORPSE, is_naval(type) ? 3 : 1 + (type & 1));
+	return true;
 }
 
 // run the animation script of a unit until it waits for the next time
@@ -2539,11 +2630,15 @@ static void animate(const int i) {
 		const int op = (int)rd8(b, u->pc), a = (int)rd8(b, (size_t)u->pc + 1), c = (int)rd8(b, (size_t)u->pc + 2);
 		switch (op) {
 			case 0x00: u->pc += 1; break;
-			case 0x01: case 0x07: case 0x09: case 0x0c: u->pc += 2; u->sleep = (uint8_t)a; return; // wait
+			case 0x01: case 0x07: case 0x08: case 0x09: case 0x0c: // wait, haste and slow change most of the times
+				u->pc += 2; u->sleep = (uint8_t)a;
+				if (u->haste > 0 && op != 0x01 && op != 0x09) u->sleep = (uint8_t)SDL_max(a / 2, 1);
+				if (u->haste < 0 && op != 0x01 && op != 0x08) u->sleep = (uint8_t)(a * 2);
+				return;
 			case 0x02: case 0x0e: u->pc += 3; break; // two operands which are not used
 			case 0x03: // jump, dying ends with a jump to the empty script
 				u->pc = (uint16_t)(a | c << 8);
-				if (u->dying && u->pc == script_start(u->type, ANIM_NOTHING)) { remove_unit(i); return; }
+				if (u->dying && u->pc == script_start(u->type, ANIM_NOTHING) && !leave_corpse(u)) { remove_unit(i); return; }
 				break;
 			case 0x04: u->pc += 2; u->frame = (uint8_t)a; break;
 			case 0x05: case 0x06: case 0x0d: // move, with a new frame too, ships have their own command
@@ -2558,7 +2653,9 @@ static void animate(const int i) {
 				break;
 			case 0x0b: // the moment of the hit
 				u->pc += 1;
-				if (u->order == ORDER_WALL) {
+				u->invisible = 0;
+				if (u->order == ORDER_CAST) cast_spell(i);
+				else if (u->order == ORDER_WALL) {
 					if (missile_sprite(u->type)) shoot(i, -1, u->tx, u->ty);
 					else { sound_hit(u); hit_wall(u, u->tx, u->ty); }
 				} else if (u->order == ORDER_ATTACK && u->target >= 0) {
@@ -2566,6 +2663,7 @@ static void animate(const int i) {
 					else damage(u, i, u->target);
 				}
 				break;
+			case 0x0f: u->pc += 1; if (u->dying) u->color = NEUTRAL; break; // the clothes of a corpse lose their color
 			default: u->pc += 1; break; // sounds are not played yet
 		}
 	}
@@ -2679,15 +2777,12 @@ static void destroy_wall(const int x, const int y) {
 	}
 }
 
-static void hit_wall(const unit_t *a, const int x, const int y) {
+// take hit points from a wall
+static void crack_wall(const int x, const int y, const int hit) {
 	auto g = &state.game;
 	const int side = wall_at(x, y), at = y * g->width + x;
 	if (!side) return;
-	const info_t *from = unit_info(a);
-	const int armor = g->wall_armor[side - 1], max = g->wall_hp[side - 1];
-	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce;
-	hit -= sim_rand(hit / 2 + 1);
-	if ((g->cheats & CHEAT_GOD) && a->owner == g->player) hit = max;
+	const int max = g->wall_hp[side - 1];
 	if (g->wall_damage[at] + hit >= max) {
 		if (is_heard(x, y)) play_sound(SFX_COLLAPSE + SDL_rand(3));
 		destroy_wall(x, y);
@@ -2698,14 +2793,30 @@ static void hit_wall(const unit_t *a, const int x, const int y) {
 	if (damaged) g->look[at] = (uint16_t)damaged;
 }
 
+static void hit_wall(const unit_t *a, const int x, const int y) {
+	auto g = &state.game;
+	const int side = wall_at(x, y);
+	if (!side) return;
+	const info_t *from = unit_info(a);
+	const int armor = g->wall_armor[side - 1], max = g->wall_hp[side - 1];
+	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce;
+	hit -= sim_rand(hit / 2 + 1);
+	if ((g->cheats & CHEAT_GOD) && a->owner == g->player) hit = max;
+	crack_wall(x, y, hit);
+}
+
+static void add_blast_at(const int x, const int y) {
+	for (int i = 0; i < MISSILES_MAX; i++) {
+		if (state.game.blast[i].used) continue;
+		state.game.blast[i] = (blast_t){ .used = true, .x = x, .y = y };
+		return;
+	}
+}
+
 static void add_blast(const unit_t *u) {
 	float x, y;
 	unit_center(u, &x, &y);
-	for (int i = 0; i < MISSILES_MAX; i++) {
-		if (state.game.blast[i].used) continue;
-		state.game.blast[i] = (blast_t){ .used = true, .x = (int)x, .y = (int)y };
-		return;
-	}
+	add_blast_at((int)x, (int)y);
 }
 
 static void update_blasts(void) {
@@ -2743,6 +2854,425 @@ static void demolish(const int i) {
 		for (int k = 0; k < 2 && t->used && !t->dying; k++) hurt(&from, -1, hits[n], BLAST_DAMAGE);
 	}
 }
+
+//==[[ Spells ]]========================================================================================================
+
+// All numbers have been read from WAR2.EXE. The type of the caster, the button, the mana (for every point, wave or
+// corpse if the spell takes as much as it can get), the range in tiles (0 is the whole map) and the sound.
+typedef struct spell_t {
+	uint8_t caster, slot, icon, cost, range, sound;
+	uint16_t label;
+	bool aimed; // it needs a unit, all others go to a place
+} spell_t;
+
+static const spell_t SPELL[SPELLS] = {
+	[SPELL_VISION] = { 12, 6, 106, 70, 0, 7, 310, false },
+	[SPELL_HEALING] = { 12, 7, 107, 6, 6, 6, 311, true }, // for each hit point
+	[SPELL_EXORCISM] = { 12, 8, 110, 4, 10, 3, 313, false }, // for each hit point
+	[SPELL_FIREBALL] = { 10, 3, 101, 100, 10, 0, 297, false },
+	[SPELL_SLOW] = { 10, 4, 94, 50, 10, 12, 299, true },
+	[SPELL_FLAME_SHIELD] = { 10, 5, 100, 80, 6, 4, 298, true },
+	[SPELL_INVISIBILITY] = { 10, 6, 95, 200, 6, 9, 300, true },
+	[SPELL_POLYMORPH] = { 10, 7, 115, 200, 10, 11, 301, true },
+	[SPELL_BLIZZARD] = { 10, 8, 105, 25, 12, 8, 302, false }, // for each wave
+	[SPELL_EYE] = { 13, 6, 111, 70, 0, 10, 314, false },
+	[SPELL_BLOODLUST] = { 13, 7, 112, 50, 6, 0, 315, true },
+	[SPELL_RUNES] = { 13, 8, 97, 200, 10, 14, 308, false },
+	[SPELL_DEATH_COIL] = { 11, 3, 103, 100, 10, 2, 305, false },
+	[SPELL_HASTE] = { 11, 4, 96, 50, 6, 5, 306, true },
+	[SPELL_RAISE_DEAD] = { 11, 5, 114, 50, 6, 13, 317, false }, // for each corpse
+	[SPELL_WHIRLWIND] = { 11, 6, 104, 100, 12, 16, 309, false },
+	[SPELL_UNHOLY_ARMOR] = { 11, 7, 98, 100, 6, 15, 307, true },
+	[SPELL_DECAY] = { 11, 8, 108, 25, 12, 1, 304, false }, // for each wave
+};
+
+enum {
+	INVISIBLE_TICKS = 2000, ARMOR_TICKS = 500, BLOODLUST_TICKS = 1000, HASTE_TICKS = 1000, SHIELD_TICKS = 500,
+	HEAL_MAX = 40, COIL_DAMAGE = 50, FIREBALL_DAMAGE = 40, FLAME_DAMAGE = 4, WAVE_DAMAGE = 10, WHIRL_DAMAGE = 4,
+	WAVE_PARTS = 5, WAVE_HITS = 10, VISION_RADIUS = 9, VISION_TICKS = 100, CAST_PAUSE = 30,
+};
+
+// The numbers are those of the missiles of the original and give the sprite: 324 is the first one in the full version.
+enum { EFFECT_FIREBALL = 2, EFFECT_SHOT = 3, EFFECT_FLAME = 4, EFFECT_SHARD = 5, EFFECT_CLOUD = 6, EFFECT_EXORCISM = 8, EFFECT_HEAL = 9, EFFECT_RUNE = 11,
+	EFFECT_WHIRLWIND = 12, EFFECT_MAGIC = 22, EFFECT_SHATTER = 32, EFFECT_SIGHT };
+
+// the way of the flames around a unit
+enum { FLAMES = 5, FLAME_STEPS = 51 };
+static const int8_t FLAME_X[FLAME_STEPS] = { 1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 30, 31, 32, 32, 32, 31, 30, 28, 25, 22, 19, 16, 13, 10, 7, 4, 1,
+	-2, -5, -8, -11, -14, -17, -20, -23, -25, -27, -28, -28, -28, -27, -26, -24, -22, -19, -16, -13, -10, -7, -4, -1 };
+static const int8_t FLAME_Y[FLAME_STEPS] = { -34, -34, -34, -33, -32, -31, -30, -28, -26, -23, -20, -17, -14, -11, -8, -5, -2, 1, 4, 6, 8, 9, 10, 11, 12, 12, 12,
+	12, 11, 11, 10, 8, 7, 5, 2, -1, -4, -7, -10, -13, -16, -19, -22, -25, -27, -29, -31, -32, -33, -34, -34 };
+
+static effect_t *add_effect(const int kind, const float x, const float y) {
+	for (int i = 0; i < EFFECTS_MAX; i++) {
+		effect_t *e = &state.game.effect[i];
+		if (e->used) continue;
+		*e = (effect_t){ .used = true, .kind = (uint8_t)kind, .x = x, .y = y, .target = -1, .source = -1 };
+		return e;
+	}
+	return nullptr;
+}
+
+static void add_effect_on(const int kind, const unit_t *u) {
+	float x, y;
+	unit_center(u, &x, &y);
+	add_effect(kind, x, y);
+}
+
+static void spell_sound(const int spell, const int x, const int y) {
+	if (is_heard(x, y)) play_sound(SFX_SPELLS + SPELL[spell].sound);
+}
+
+// The magic hurts all units near to a point but the caster, those of its owner too. Armor does not help, but further
+// away it is only a quarter of the damage. The original compares the longer side of the distance.
+static void burn(const effect_t *e, const int excluded, const int power) {
+	auto g = &state.game;
+	const int tx = (int)e->x / TILE, ty = (int)e->y / TILE;
+	crack_wall(tx, ty, power);
+	for (int d = 0; d < 8; d += 2) crack_wall(tx + DIR_X[d], ty + DIR_Y[d], SDL_max(power / 4, 1));
+	const int source = living(e->source, &e->from), count = g->units;
+	for (int i = 0; i < count; i++) {
+		const unit_t *t = &g->unit[i];
+		if (!t->used || t->dying || t->hidden || is_inert(t->type) || i == excluded) continue;
+		float x, y;
+		unit_center(t, &x, &y);
+		const float dx = x - e->x, dy = y - e->y, far = SDL_max(dx * dx, dy * dy);
+		if (far >= 0x700) continue;
+		const int half = ((far >= 0x200 ? power / 4 : power) + 1) / 2;
+		hurt(&e->from, are_enemies(&e->from, t) ? source : -1, i, half + sim_rand(half + 1));
+	}
+}
+
+// a new part of a blizzard falls down
+static void drop_shard(effect_t *e) {
+	e->age = -10;
+	e->x = e->gx - 110 + (float)(11 * (sim_rand(3) - 1)); e->y = e->gy - 170 + (float)(11 * (sim_rand(3) - 1));
+	e->left = SDL_max(SDL_fabsf(e->gx - e->x), SDL_fabsf(e->gy - e->y));
+}
+
+// move towards the goal, the longer side of the way gets the full speed
+static bool fly(effect_t *e, const float speed) {
+	const float dx = e->gx - e->x, dy = e->gy - e->y, far = SDL_max(SDL_fabsf(dx), SDL_fabsf(dy));
+	if (far <= speed) { e->x = e->gx; e->y = e->gy; return true; }
+	e->x += dx * speed / far; e->y += dy * speed / far;
+	return false;
+}
+
+static void update_effect(effect_t *e) {
+	auto g = &state.game;
+	e->age++;
+	switch (e->kind) {
+		case EFFECT_MAGIC: case EFFECT_HEAL: case EFFECT_EXORCISM: if (e->age > 6 * 4) e->used = false; break;
+		case EFFECT_RUNE: if (e->age > 20) e->used = false; break;
+		case EFFECT_SHATTER: if (e->age > 4) e->used = false; break;
+		case EFFECT_SIGHT: if (e->age > VISION_TICKS) e->used = false; break;
+		case EFFECT_FIREBALL: { // it slows down at the goal, explodes and flies on for four more explosions
+			const float speed = e->left < 50 ? MISSILE_SPEED / 2 : MISSILE_SPEED;
+			e->x += e->gx * speed; e->y += e->gy * speed; e->left -= speed;
+			if (e->left >= 50) break;
+			if (++e->count % 8 == 0) {
+				if (is_heard((int)e->x / TILE, (int)e->y / TILE)) play_sound(SFX_EXPLOSION);
+				add_blast_at((int)e->x, (int)e->y);
+				burn(e, living(e->source, &e->from), FIREBALL_DAMAGE);
+			}
+			if (e->count >= FIREBALL_DAMAGE) e->used = false;
+			break;
+		}
+		case EFFECT_SHOT: { // the flame shield on its way to the unit
+			const unit_t *t = &g->unit[e->target];
+			if (!t->used || t->dying) { e->used = false; break; }
+			unit_center(t, &e->gx, &e->gy);
+			if (!fly(e, MISSILE_SPEED)) break;
+			e->used = false;
+			for (int k = 0, target = e->target; k < FLAMES; k++) { // the first one takes the place of this effect
+				effect_t *f = add_effect(EFFECT_FLAME, 0, 0);
+				if (!f) break;
+				f->target = f->source = target; f->from = *t;
+				f->age = k * 10; f->count = 512 + 3 * k; // the age is the position on the way
+			}
+			break;
+		}
+		case EFFECT_FLAME: { // the flames burn everybody but the unit in the middle
+			if (living(e->target, &e->from) < 0 || --e->count <= 0) { e->used = false; break; }
+			const unit_t *t = &g->unit[e->target];
+			if (t->hidden) break;
+			unit_center(t, &e->x, &e->y);
+			e->x += FLAME_X[e->age % FLAME_STEPS]; e->y += FLAME_Y[e->age % FLAME_STEPS];
+			if (e->count % 16 == 1) burn(e, e->target, FLAME_DAMAGE);
+			break;
+		}
+		case EFFECT_SHARD:
+			if (e->age <= 0 || !fly(e, MISSILE_SPEED)) break;
+			add_effect(EFFECT_SHATTER, e->x, e->y);
+			burn(e, living(e->source, &e->from), WAVE_DAMAGE);
+			if (e->count-- > 0) drop_shard(e);
+			else e->used = false;
+			break;
+		case EFFECT_CLOUD:
+			if (e->age % 24 != 15) break;
+			if (e->count-- > 0) burn(e, living(e->source, &e->from), WAVE_DAMAGE);
+			else e->used = false;
+			break;
+		case EFFECT_WHIRLWIND: { // it strolls around
+			if (e->age % 3) break;
+			if (e->count & 1) burn(e, living(e->source, &e->from), WHIRL_DAMAGE);
+			if (--e->count <= 0) { e->used = false; break; }
+			if (!fly(e, 1)) break;
+			e->gx = SDL_clamp(e->x + (float)(sim_rand(128) - 64), 0.0f, (float)(g->width * TILE - 1));
+			e->gy = SDL_clamp(e->y + (float)(sim_rand(128) - 64), 0.0f, (float)(g->height * TILE - 1));
+			break;
+		}
+	}
+}
+
+static void update_effects(void) {
+	for (int i = 0; i < EFFECTS_MAX; i++) if (state.game.effect[i].used) update_effect(&state.game.effect[i]);
+}
+
+// a rune needs a free tile
+static bool place_rune(const int x, const int y) {
+	auto g = &state.game;
+	if (!on_map(x, y) || g->occupied[y * g->width + x]) return false;
+	int place = -1;
+	for (int i = 0; i < RUNES_MAX; i++) {
+		if (!g->rune[i].left) { if (place < 0) place = i; }
+		else if (g->rune[i].x == x && g->rune[i].y == y) return false;
+	}
+	if (place < 0) return false;
+	g->rune[place] = (trap_t){ (int16_t)x, (int16_t)y, RUNE_TICKS };
+	add_effect(EFFECT_RUNE, (float)(x * TILE + TILE / 2), (float)(y * TILE + TILE / 2));
+	return true;
+}
+
+static void update_runes(void) {
+	auto g = &state.game;
+	for (int i = 0; i < RUNES_MAX; i++) {
+		trap_t *r = &g->rune[i];
+		if (!r->left) continue;
+		const int x = r->x * TILE + TILE / 2, y = r->y * TILE + TILE / 2, o = g->occupied[r->y * g->width + r->x] - 1;
+		if (--r->left % RUNE_FLASH == 1) add_effect(EFFECT_RUNE, (float)x, (float)y);
+		if (o < 0) continue;
+		unit_t *u = &g->unit[o];
+		r->left = 0;
+		if (is_heard(r->x, r->y)) play_sound(SFX_EXPLOSION);
+		add_blast_at(x, y);
+		if (u->armored || is_inert(u->type) || ((g->cheats & CHEAT_GOD) && u->owner == g->player)) continue;
+		if (u->hp <= RUNE_DAMAGE) kill(o);
+		else u->hp -= RUNE_DAMAGE;
+	}
+}
+
+// Everything which changes with the time: mana, the duration of the spells and the life of skeletons and eyes. The
+// result is false if the unit has died.
+static bool update_magic(const int i) {
+	unit_t *u = &state.game.unit[i];
+	const info_t *type = unit_info(u);
+	if (is_sapper(u->type) && (u->invisible || u->armored)) { kill(i); return false; } // they do not survive this magic
+	int16_t *const timers[] = { &u->invisible, &u->armored, &u->bloodlust, &u->haste, &u->shield };
+	for (int k = 0; k < (int)SDL_arraysize(timers); k++) *timers[k] = (int16_t)approach(*timers[k], 1);
+	const bool magic = type->flags & FLAG_MAGIC;
+	if (magic ? u->mana == MANA_MAX : !type->decay) return true;
+	if (u->pulse && --u->pulse) return true;
+	u->pulse = (uint8_t)(magic ? MANA_TICKS : type->decay);
+	if (magic) u->mana++;
+	else if (u->mana) u->mana--;
+	else if (u->hp < 5 || !(u->hp -= 5)) { kill(i); return false; }
+	return true;
+}
+
+// can the spell be cast on this unit
+static bool can_enchant(const int spell, const int owner, const int target) {
+	if (target < 0 || target >= state.game.units) return false;
+	const unit_t *t = &state.game.unit[target];
+	if (!t->used || t->dying || t->hidden || is_building(t->type) || is_inert(t->type) || is_unseen(t, owner)) return false;
+	if (spell == SPELL_HEALING || spell == SPELL_POLYMORPH || spell == SPELL_BLOODLUST) return unit_info(t)->flags & FLAG_ORGANIC;
+	return spell != SPELL_FLAME_SHIELD || !is_flyer(t->type);
+}
+
+// a caster gets the order for a spell, false if he cannot do it
+static bool order_cast(const int i, const int spell, const int x, const int y, const int target) {
+	unit_t *u = &state.game.unit[i];
+	const spell_t *s = &SPELL[spell];
+	if (!s->cost || s->caster != u->type || !(state.game.spells[u->owner] >> spell & 1)) return false;
+	if (state.game.cheats & CHEAT_MAGIC) u->mana = MANA_MAX;
+	if (u->mana < s->cost || (s->aimed && !can_enchant(spell, u->owner, target))) return false;
+	set_order(u, ORDER_CAST, x, y, s->aimed ? target : -1);
+	u->spell = (uint8_t)spell;
+	return true;
+}
+
+// go to the target and start with the magic, the animation tells when it works
+static void follow_cast(const int i) {
+	unit_t *u = &state.game.unit[i];
+	const spell_t *s = &SPELL[u->spell];
+	if (u->mana < s->cost || (s->aimed && !can_enchant(u->spell, u->owner, u->target))) { set_order(u, ORDER_STOP, 0, 0, -1); return; }
+	const unit_t *t = s->aimed ? &state.game.unit[u->target] : nullptr;
+	const int x = t ? t->x : u->tx, y = t ? t->y : u->ty, size = t ? unit_info(t)->size : 1;
+	if (s->range && unit_distance(u, x, y, size) > s->range) {
+		if (!walk(i, x, y, size, s->range) && ++u->wait > 8) { set_order(u, ORDER_STOP, 0, 0, -1); u->pause = CAST_PAUSE; }
+		return;
+	}
+	face(u, x, y);
+	u->working = true;
+}
+
+// The victims are the units of others around the place, the healthy ones first. All of them together lose 50 hit points
+// and the death knight gets them.
+static void cast_coil(const int i, const int x, const int y) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	bool hit[UNITS_MAX] = {};
+	for (int rest = COIL_DAMAGE; rest > 0;) {
+		int best = -1;
+		for (int k = 0; k < g->units; k++) {
+			const unit_t *t = &g->unit[k];
+			if (hit[k] || !t->used || t->dying || t->hidden || t->owner == u->owner || !(unit_info(t)->flags & FLAG_ORGANIC)) continue;
+			if (unit_distance(t, x, y, 1) <= 2 && (best < 0 || t->hp > g->unit[best].hp)) best = k;
+		}
+		if (best < 0) break;
+		const int power = SDL_min(rest, g->unit[best].hp);
+		hit[best] = true;
+		rest -= power;
+		u->hp = SDL_min(u->hp + power, unit_info(u)->hp);
+		const int m = shoot(i, best, 0, 0);
+		if (m >= 0) g->missile[m].power = power;
+	}
+}
+
+// all corpses near to a place stand up again as long as there is mana
+static void raise_dead(const int i, const int tx, const int ty) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	for (int k = 0, count = g->units; k < count && u->mana >= SPELL[SPELL_RAISE_DEAD].cost; k++) {
+		const unit_t c = g->unit[k];
+		const int dx = c.x - tx, dy = c.y - ty;
+		if (!c.used || c.dying != 2 || is_naval(c.type) || dx * dx + dy * dy > 36) continue;
+		int x = c.x, y = c.y;
+		if (!can_stand(UNIT_SKELETON, x, y) && !find_exit(&c, UNIT_SKELETON, &x, &y)) continue; // somebody stands there
+		remove_unit(k);
+		const int s = add_unit(UNIT_SKELETON, u->owner, x, y);
+		if (s < 0) return;
+		add_effect_on(EFFECT_MAGIC, &g->unit[s]);
+		spell_sound(SPELL_RAISE_DEAD, x, y);
+		u->mana = (uint8_t)(u->mana - SPELL[SPELL_RAISE_DEAD].cost);
+	}
+}
+
+// the moment in which the spell works
+static void cast_spell(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	const int spell = u->spell, x = u->tx, y = u->ty, target = u->target;
+	const spell_t *s = &SPELL[spell];
+	const bool waves = spell == SPELL_BLIZZARD || spell == SPELL_DECAY; // they go on without end
+	if (!waves) set_order(u, ORDER_STOP, 0, 0, -1);
+	if (u->mana < s->cost || (s->aimed && !can_enchant(spell, u->owner, target))) return;
+	unit_t *t = s->aimed ? &g->unit[target] : nullptr;
+	const float px = (float)(x * TILE + TILE / 2), py = (float)(y * TILE + TILE / 2);
+	int cost = s->cost;
+	bool sound = true, sparks = false;
+	switch (spell) {
+		case SPELL_VISION: {
+			static const int8_t spots[][2] = { { 0, 0 }, { 0, -8 }, { 0, 8 }, { -6, -4 }, { 6, -4 }, { -6, 4 }, { 6, 4 } };
+			for (int k = 0; k < (int)SDL_arraysize(spots); k++) {
+				if (!on_map(x + spots[k][0], y + spots[k][1])) continue;
+				effect_t *e = add_effect(EFFECT_SIGHT, px + (float)(spots[k][0] * TILE), py + (float)(spots[k][1] * TILE));
+				if (e) e->from = *u;
+				add_effect(EFFECT_MAGIC, px + (float)(spots[k][0] * TILE), py + (float)(spots[k][1] * TILE));
+			}
+			break;
+		}
+		case SPELL_HEALING: {
+			const int points = SDL_min(SDL_min(u->mana / cost, HEAL_MAX), unit_info(t)->hp - t->hp);
+			if (points <= 0) return;
+			t->hp += points;
+			cost *= points;
+			add_effect_on(EFFECT_HEAL, t);
+			break;
+		}
+		case SPELL_EXORCISM: // the undead lose hit points as long as there is mana, the closest ones first
+			sound = false;
+			for (int r = 0; r <= 3; r++) for (int k = 0; k < g->units; k++) {
+				const unit_t *e = &g->unit[k];
+				if (!e->used || e->dying || e->hidden || k == i || !(unit_info(e)->flags & FLAG_UNDEAD) || unit_distance(e, x, y, 1) != r) continue;
+				const int points = SDL_min(u->mana / cost, e->hp);
+				if (points <= 0) continue;
+				add_effect_on(EFFECT_EXORCISM, e);
+				spell_sound(spell, e->x, e->y);
+				u->mana = (uint8_t)(u->mana - points * cost);
+				hurt(u, are_enemies(u, e) ? i : -1, k, points);
+			}
+			return;
+		case SPELL_FIREBALL: {
+			float fx, fy;
+			unit_center(u, &fx, &fy);
+			effect_t *e = add_effect(EFFECT_FIREBALL, fx, fy);
+			if (!e) return;
+			e->left = SDL_max(SDL_fabsf(px - fx), SDL_fabsf(py - fy));
+			if (e->left > 0) { e->gx = (px - fx) / e->left; e->gy = (py - fy) / e->left; }
+			e->source = i; e->from = *u;
+			break;
+		}
+		case SPELL_FLAME_SHIELD: {
+			if (t->shield) return;
+			float fx, fy;
+			unit_center(u, &fx, &fy);
+			effect_t *e = add_effect(EFFECT_SHOT, fx, fy);
+			if (!e) return;
+			e->target = target; e->from = *t;
+			t->shield = SHIELD_TICKS;
+			break;
+		}
+		case SPELL_SLOW: if (t->haste < 0) return; t->haste = (int16_t)(t->haste > 0 ? 0 : -HASTE_TICKS); sparks = true; break;
+		case SPELL_HASTE: if (t->haste > 0) return; t->haste = (int16_t)(t->haste < 0 ? 0 : HASTE_TICKS); sparks = true; break;
+		case SPELL_INVISIBILITY: t->invisible = INVISIBLE_TICKS; sparks = true; break;
+		case SPELL_BLOODLUST: t->bloodlust = BLOODLUST_TICKS; sparks = true; break;
+		case SPELL_UNHOLY_ARMOR: t->armored = ARMOR_TICKS; if (t->hp > 1) t->hp -= t->hp / 2; sparks = true; break;
+		case SPELL_POLYMORPH: { // there is no corpse, but an animal
+			const int tx = t->x, ty = t->y;
+			add_effect_on(EFFECT_MAGIC, t);
+			remove_unit(target);
+			if (can_stand(UNIT_CRITTER, tx, ty)) add_unit(UNIT_CRITTER, NEUTRAL, tx, ty);
+			break;
+		}
+		case SPELL_BLIZZARD: case SPELL_DECAY:
+			for (int k = 0; k < WAVE_PARTS; k++) {
+				const float ex = px + (float)(TILE * (sim_rand(5) - 2)), ey = py + (float)(TILE * (sim_rand(5) - 2));
+				effect_t *e = add_effect(spell == SPELL_BLIZZARD ? EFFECT_SHARD : EFFECT_CLOUD, ex, ey);
+				if (!e) break;
+				e->count = WAVE_HITS; e->gx = ex; e->gy = ey; e->source = i; e->from = *u;
+				if (spell == SPELL_BLIZZARD) drop_shard(e);
+			}
+			break;
+		case SPELL_EYE: {
+			int ex, ey;
+			if (!find_exit(u, UNIT_EYE, &ex, &ey) || add_unit(UNIT_EYE, u->owner, ex, ey) < 0) return;
+			break;
+		}
+		case SPELL_DEATH_COIL: cast_coil(i, x, y); sound = false; if (is_heard(u->x, u->y)) play_sound(SFX_SPELLS + s->sound); break;
+		case SPELL_RAISE_DEAD: raise_dead(i, x, y); return;
+		case SPELL_WHIRLWIND: {
+			effect_t *e = add_effect(EFFECT_WHIRLWIND, px + (float)(sim_rand(128) - 64), py + (float)(sim_rand(128) - 64));
+			if (!e) return;
+			e->gx = px; e->gy = py; e->count = 800; e->source = i; e->from = *u;
+			break;
+		}
+		case SPELL_RUNES: { // the mana for those which do not fit is not lost
+			static const int8_t spots[5][2] = { { 0, 0 }, { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
+			int placed = 0;
+			for (int k = 0; k < 5; k++) placed += place_rune(x + spots[k][0], y + spots[k][1]);
+			cost = cost * placed / 5;
+			if (!placed) u->pause = CAST_PAUSE;
+			break;
+		}
+	}
+	if (sparks) add_effect_on(EFFECT_MAGIC, t);
+	if (sound) spell_sound(spell, s->range ? x : u->x, s->range ? y : u->y);
+	u->mana = (uint8_t)SDL_max(u->mana - cost, 0);
+}
+
+
+//==[[ Orders of the Units ]]===========================================================================================
 
 static void update_harvest(const int i) {
 	auto g = &state.game;
@@ -2827,7 +3357,7 @@ static void update_order(const int i) {
 			if (!unit_distance(u, u->tx, u->ty, 1) || (!walk(i, u->tx, u->ty, 1, 0) && ++u->wait > 8)) set_order(u, ORDER_STOP, 0, 0, -1);
 			break;
 		case ORDER_ATTACK: {
-			if (u->target < 0 || !g->unit[u->target].used || g->unit[u->target].dying || g->unit[u->target].hidden) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
+			if (u->target < 0 || !g->unit[u->target].used || g->unit[u->target].dying || g->unit[u->target].hidden || is_unseen(&g->unit[u->target], u->owner)) { set_order(u, ORDER_STOP, 0, 0, -1); break; }
 			const unit_t *t = &g->unit[u->target];
 			const int size = unit_info(t)->size;
 			if (!can_attack(u, t)) { set_order(u, ORDER_MOVE, t->x, t->y, -1); break; }
@@ -2864,6 +3394,7 @@ static void update_order(const int i) {
 			else set_order(u, ORDER_STOP, 0, 0, -1);
 			break;
 		}
+		case ORDER_CAST: follow_cast(i); break;
 		case ORDER_HARVEST: update_harvest(i); break;
 		case ORDER_RETURN: update_return(i); break;
 		case ORDER_BUILD: {
@@ -2896,7 +3427,7 @@ static void update_unit(const int i) {
 	unit_t *u = &g->unit[i];
 	if (is_inert(u->type)) return;
 	if (u->dying) {
-		if (++u->timer > TICK_RATE * 10) remove_unit(i);
+		if (++u->timer > TICK_RATE * 60) remove_unit(i);
 		else animate(i);
 		return;
 	}
@@ -2927,6 +3458,7 @@ static void update_unit(const int i) {
 		if (on_map(x, y) && is_open(false, x, y)) walk(i, x, y, 1, 0);
 	}
 	if (u->type == 19 && u->hp < unit_info(u)->hp && g->tick % TICK_RATE == 0 && has_upgrade(u->owner, UP_REGENERATION)) u->hp++;
+	if (!update_magic(i)) return;
 	u->working = false;
 	if (!u->ox && !u->oy) update_order(i); // new orders are only followed on a tile
 	if (!u->used || u->hidden || u->dying) return;
@@ -2961,7 +3493,7 @@ static int count_units(const int owner, const int type) {
 // what the units of the computer are good for
 enum { FORCE_NONE, FORCE_LAND, FORCE_SEA, FORCE_AIR };
 static int force_of(const int type) {
-	if (is_building(type) || is_worker(type) || is_tanker(type) || is_transport(type) || type == 40 || type == 41) return FORCE_NONE;
+	if (is_building(type) || type == UNIT_EYE || is_worker(type) || is_tanker(type) || is_transport(type) || type == 40 || type == 41) return FORCE_NONE;
 	return is_naval(type) ? FORCE_SEA : is_flyer(type) ? FORCE_AIR : FORCE_LAND;
 }
 
@@ -3091,7 +3623,8 @@ static int count_houses(const int owner, const int type, const int side) {
 }
 
 // Entries of the build list from 128 on are research. The numbers have been derived from the order of the lists, where
-// they follow the building which is needed. Spells (145 to 151) cannot be cast yet.
+// they follow the building which is needed. The spells of the
+// mage tower (147 to 151) are assigned in the order of its buttons.
 static int listed_research(const int entry) {
 	switch (entry) { // index of RESEARCHES
 		case 128: case 129: return 3; // arrows
@@ -3105,7 +3638,7 @@ static int listed_research(const int entry) {
 		case 140: case 141: return 8; // ship cannons
 		case 142: case 143: return 9; // ship armor
 		case 144: return 10; // paladins
-		default: return -1;
+		default: return entry >= 145 && entry <= 151 ? entry - 145 + 11 : -1; // spells
 	}
 }
 
@@ -3270,10 +3803,101 @@ static void raid(const int i) {
 	unit_t *u = &g->unit[i];
 	for (int k = 0, best = INT32_MAX; k < g->units; k++) {
 		const unit_t *e = &g->unit[k];
-		if (!e->used || e->hidden || e->dying || !is_human(e->owner) || is_inert(e->type) || !can_attack(u, e)) continue;
+		if (!e->used || e->hidden || e->dying || !is_human(e->owner) || is_inert(e->type) || is_unseen(e, u->owner) || !can_attack(u, e)) continue;
 		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
 		if (d < best) { best = d; set_order(u, ORDER_ATTACK, u->x, u->y, k); }
 	}
+}
+
+// is there a unit within some tiles of a target which is on the side of a player
+static bool has_friend_near(const int owner, const unit_t *t, const int range) {
+	const auto g = &state.game;
+	const unit_t me = { .owner = (uint8_t)owner };
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->dying || u->hidden || u == t || is_inert(u->type) || u->owner == NEUTRAL || are_enemies(&me, u)) continue;
+		if (unit_distance(u, t->x, t->y, unit_info(t)->size) <= range) return true;
+	}
+	return false;
+}
+
+// Would the computer cast this spell on this unit? The rules are those of WAR2.EXE.
+static bool is_worth(const unit_t *u, const int spell, const int i) {
+	const auto g = &state.game;
+	const unit_t *t = &g->unit[i];
+	if (!t->used || t->hidden || is_inert(t->type) || is_unseen(t, u->owner)) return false;
+	if (spell == SPELL_RAISE_DEAD) return t->dying == 2 && !is_naval(t->type);
+	if (t->dying || t->owner == NEUTRAL) return false;
+	const uint32_t flags = unit_info(t)->flags;
+	const bool foe = are_enemies(u, t), fights = t->order == ORDER_ATTACK, house = is_building(t->type);
+	if (!foe && t->owner != u->owner && is_human(t->owner)) return false;
+	switch (spell) {
+		case SPELL_VISION: return foe;
+		case SPELL_HEALING: return !foe && (flags & FLAG_ORGANIC) && t->hp < unit_info(t)->hp;
+		case SPELL_EXORCISM: return foe && (flags & FLAG_UNDEAD);
+		case SPELL_POLYMORPH: return foe && (flags & FLAG_FIGHTER) && (flags & FLAG_ORGANIC);
+		case SPELL_FIREBALL: return foe && (!has_friend_near(u->owner, t, 3) || u->hp * 2 < unit_info(u)->hp);
+		case SPELL_INVISIBILITY: return !foe && !house && !is_sapper(t->type) && u->order == ORDER_ATTACK && ((flags & FLAG_MAGIC) || unit_info(t)->range != 1);
+		case SPELL_BLIZZARD: case SPELL_DECAY: return foe && house && !has_friend_near(u->owner, t, 3);
+		case SPELL_FLAME_SHIELD:
+			if (t->shield || house || is_flyer(t->type) || has_friend_near(u->owner, t, 2)) return false;
+			return foe ? has_friend_near(t->owner, t, 1) : fights && unit_info(t)->range == 1;
+		case SPELL_SLOW: return foe && !house && t->haste >= 0 && t->order != ORDER_STOP;
+		case SPELL_BLOODLUST: return !foe && (flags & FLAG_ORGANIC) && !t->bloodlust && fights;
+		case SPELL_RUNES: return foe && (flags & FLAG_WORKER);
+		case SPELL_DEATH_COIL: return foe && (flags & FLAG_ORGANIC);
+		case SPELL_HASTE: return !foe && !house && !t->haste && fights;
+		case SPELL_UNHOLY_ARMOR: return !foe && !house && !is_sapper(t->type) && !t->armored && fights && t->hp * 2 <= unit_info(t)->hp;
+		case SPELL_WHIRLWIND: return foe && !has_friend_near(u->owner, t, 4);
+		default: return false;
+	}
+}
+
+// A magician of the computer looks for something to do. The spells are tried in the order of the original. Without mana
+// he goes back to his tower.
+static bool conjure(const int i) {
+	enum { NEAR, NEXT, ANYWHERE, SELF }; // the first one which is found close by, the closest one, some of ten or no target
+	static const struct { uint8_t caster, spell, search, mana; } plan[] = {
+		{ 10, SPELL_POLYMORPH, NEAR, 0 }, { 10, SPELL_FIREBALL, NEAR, 0 }, { 10, SPELL_INVISIBILITY, NEAR, 0 }, { 10, SPELL_BLIZZARD, NEXT, 75 },
+		{ 10, SPELL_FLAME_SHIELD, NEAR, 0 }, { 10, SPELL_SLOW, NEAR, 0 },
+		{ 11, SPELL_RAISE_DEAD, NEAR, 0 }, { 11, SPELL_UNHOLY_ARMOR, NEAR, 0 }, { 11, SPELL_DECAY, NEXT, 75 }, { 11, SPELL_DEATH_COIL, NEAR, 0 },
+		{ 11, SPELL_WHIRLWIND, NEXT, 0 }, { 11, SPELL_HASTE, NEAR, 0 },
+		{ 12, SPELL_HEALING, NEAR, 0 }, { 12, SPELL_EXORCISM, NEAR, 0 }, { 12, SPELL_VISION, ANYWHERE, MANA_MAX },
+		{ 13, SPELL_BLOODLUST, NEAR, 0 }, { 13, SPELL_RUNES, ANYWHERE, 0 }, { 13, SPELL_EYE, SELF, MANA_MAX },
+	};
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	if (u->order == ORDER_CAST) return true;
+	if (u->invisible) return false; // a spell would end it
+	if (u->pause) { u->pause--; return false; }
+	for (int p = 0; p < (int)SDL_arraysize(plan); p++) {
+		const int spell = plan[p].spell;
+		if (plan[p].caster != u->type || !(g->spells[u->owner] >> spell & 1) || u->mana < SDL_max(plan[p].mana, SPELL[spell].cost)) continue;
+		if (plan[p].search == SELF) return order_cast(i, spell, u->x, u->y, -1);
+		int found = -1, near = 15;
+		if (plan[p].search == ANYWHERE) {
+			for (int k = 0; k < 10 && found < 0; k++) { const int t = sim_rand(g->units); if (is_worth(u, spell, t)) found = t; }
+		} else for (int t = 0; t < g->units && (found < 0 || plan[p].search == NEXT); t++) {
+			if (!g->unit[t].used) continue;
+			const int d = unit_distance(u, g->unit[t].x, g->unit[t].y, unit_info(&g->unit[t])->size);
+			if (d > near || !is_worth(u, spell, t)) continue;
+			bool taken = false; // another one does it already
+			for (int k = 0; k < g->units; k++) taken |= g->unit[k].used && g->unit[k].owner == u->owner && g->unit[k].order == ORDER_CAST && g->unit[k].spell == spell && SPELL[spell].aimed && g->unit[k].target == t;
+			if (taken) continue;
+			near = d - 1; found = t;
+			if (plan[p].search == NEAR) break;
+		}
+		if (found >= 0 && order_cast(i, spell, g->unit[found].x, g->unit[found].y, found)) return true;
+	}
+	if ((u->type != 10 && u->type != 11) || u->mana >= 50 || u->order == ORDER_ATTACK) return false;
+	for (int k = 0; k < g->units; k++) {
+		const unit_t *b = &g->unit[k];
+		if (!b->used || b->built || b->owner != u->owner || (b->type & ~1) != 80) continue;
+		int x, y;
+		if (unit_distance(u, b->x, b->y, unit_info(b)->size) > 5 && find_exit(b, u->type, &x, &y)) set_order(u, ORDER_MOVE, x, y, -1);
+		return true;
+	}
+	return false;
 }
 
 // do what the variables of the script ask for
@@ -3291,6 +3915,7 @@ static void follow_variables(const int owner) {
 		if (is_hall(u->type) && count_units(owner, UNIT_PEASANT + side) < c->var[AI_WORKERS]) train_unit(i, UNIT_PEASANT + side);
 		else if ((u->type & ~1) == 64 && has_needed(owner, 96) && g->gold[owner] > 2 * info(96 + side)->gold) upgrade_building(i, 96 + side); // to a guard tower
 		else if (is_building(u->type)) train_wanted(owner, i);
+		else if ((unit_info(u)->flags & FLAG_MAGIC) && conjure(i)) continue;
 		else if (u->order != ORDER_STOP) continue;
 		else if (is_worker(u->type) && hall >= 0) gather(i);
 		else if (is_tanker(u->type)) drill(owner, i);
@@ -3318,6 +3943,16 @@ static void update_sight(void) {
 		return;
 	}
 	memset(g->visible, 0, sizeof(g->visible));
+	for (int i = 0; i < EFFECTS_MAX; i++) { // holy vision
+		const effect_t *e = &g->effect[i];
+		if (!e->used || e->kind != EFFECT_SIGHT) continue;
+		const int r = VISION_RADIUS, cx = (int)e->x / TILE, cy = (int)e->y / TILE;
+		for (int y = SDL_max(cy - r, 0); y <= cy + r && y < g->height; y++) for (int x = SDL_max(cx - r, 0); x <= cx + r && x < g->width; x++) {
+			if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > (r + 1) * (r + 1)) continue;
+			if (is_human(e->from.owner)) g->seen[y * g->width + x] |= (uint8_t)(1 << (e->from.owner & 7));
+			if (e->from.owner == g->player) g->visible[y * g->width + x] = g->explored[y * g->width + x] = 1;
+		}
+	}
 	if (state.net.active) { // the simulation asks what each player has explored
 		for (int i = 0; i < g->units; i++) {
 			const unit_t *u = &g->unit[i];
@@ -3549,6 +4184,7 @@ static void load_terrain(const blob_t f, const int id) {
 	memset(g->allowed, 0xff, sizeof(g->allowed));
 	memset(g->upgrades_allowed, 0xff, sizeof(g->upgrades_allowed));
 	memset(g->spells_allowed, 0xff, sizeof(g->spells_allowed));
+	for (int i = 0; i < PLAYERS; i++) g->spells[i] = SPELLS_KNOWN;
 	g->width = (int)rd16(dim, 0); g->height = (int)rd16(dim, 2);
 	if (g->width < 1 || g->height < 1 || g->width > MAP_MAX || g->height > MAP_MAX || tiles.size < (size_t)(g->width * g->height) * 2) fail("The map %d is damaged", id);
 	for (int i = 0; i < g->width * g->height; i++) g->map[i] = (uint16_t)rd16(tiles, (size_t)i * 2);
@@ -3928,6 +4564,7 @@ static bool is_shown(const unit_t *u) {
 	const auto g = &state.game;
 	if (!u->used || u->hidden) return false;
 	if (u->owner == g->player) return true;
+	if (u->invisible) return false;
 	const int size = unit_info(u)->size;
 	for (int y = u->y; y < u->y + size; y++) for (int x = u->x; x < u->x + size; x++) {
 		if (on_map(x, y) && (is_building(u->type) ? g->explored : g->visible)[y * g->width + x]) return true;
@@ -3967,6 +4604,7 @@ static void draw_unit(const int i) {
 		frame = 2; // a tanker lies inside
 	} else if (!is_building(u->type)) {
 		unit_frame(u, &frame, &flip);
+		if (u->dying == 2) sprite = RES_CORPSES;
 		if (u->carry && !u->working && !u->dying && is_tanker(u->type)) sprite = RES_TANKER_LOADED + (u->type & 1);
 		else if (u->carry && !u->working && !u->dying) sprite = (u->carry == CARRY_GOLD ? RES_CARRY_GOLD : RES_CARRY_LUMBER) + (u->type == UNIT_PEON);
 	}
@@ -3981,6 +4619,11 @@ static void draw_unit(const int i) {
 		const bool own = u->owner == g->player, neutral = u->owner == NEUTRAL;
 		const int box = type->box * TILE; // ships are bigger than their tile
 		draw_rect(x + (size - box) / 2, y + (size - box) / 2, box, box, find_color(own ? 0 : 252, own || neutral ? 252 : 0, 0));
+	}
+	// small signs show the spells: bloodlust, haste or slow, invisibility and unholy armor
+	const int signs[4] = { u->bloodlust ? 0 : -1, u->haste > 0 ? 1 : u->haste ? 2 : -1, u->invisible ? 3 : -1, u->armored ? 4 : -1 };
+	for (int k = 0; k < 4 && !u->dying; k++) {
+		if (signs[k] >= 0) draw_frame(ids->arrow - 16, signs[k], x + (size - type->box * TILE) / 2 + k * 16, y + (size - type->box * TILE) / 2);
 	}
 }
 
@@ -4019,6 +4662,40 @@ static void draw_blasts(void) {
 		if (!e->used || !on_map(e->x / TILE, e->y / TILE) || !g->visible[e->y / TILE * g->width + e->x / TILE]) continue;
 		const int frame = SDL_min(e->age / BLAST_TICKS, (int)rd16(b, 0) - 1);
 		draw_sprite(id, frame, VIEW_X + e->x - g->cam_x - (int)rd16(b, 2) / 2, VIEW_Y + e->y - g->cam_y - (int)rd16(b, 4) / 2, false, 0);
+	}
+}
+
+// the pictures of the spells, their frames follow the scripts of the original
+static void draw_effects(void) {
+	auto g = &state.game;
+	for (int i = 0; i < EFFECTS_MAX; i++) {
+		const effect_t *e = &g->effect[i];
+		if (!e->used || e->kind == EFFECT_SIGHT || (e->kind == EFFECT_SHARD && e->age <= 0)) continue;
+		if (e->kind == EFFECT_FLAME && g->unit[e->target].hidden) continue;
+		const int tx = (int)SDL_floorf(e->x) / TILE, ty = (int)SDL_floorf(e->y) / TILE;
+		if (e->x < 0 || e->y < 0 || !on_map(tx, ty) || !g->visible[ty * g->width + tx]) continue;
+		int frame = 0;
+		bool flip = false;
+		switch (e->kind) {
+			case EFFECT_FIREBALL: case EFFECT_SHOT: {
+				const float dx = e->kind == EFFECT_SHOT ? e->gx - e->x : e->gx, dy = e->kind == EFFECT_SHOT ? e->gy - e->y : e->gy;
+				const int dir = (int)SDL_roundf(SDL_atan2f(dx, -dy) * 4 / SDL_PI_F) & 7;
+				flip = dir > 4;
+				frame = flip ? 8 - dir : dir;
+				break;
+			}
+			case EFFECT_FLAME: frame = e->age / 2; break;
+			case EFFECT_SHARD: frame = e->age / 3 % 2; break;
+			case EFFECT_SHATTER: frame = 2 + (e->age > 2); break;
+			case EFFECT_CLOUD: { static const uint8_t frames[24] = { 2, 2, 3, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7 }; frame = frames[e->age % 24]; break; }
+			case EFFECT_WHIRLWIND: frame = e->age / 3; break;
+			case EFFECT_RUNE: frame = abs(3 - SDL_min(e->age / 3, 6)); break;
+			default: frame = SDL_min(e->age / 4, 5); break;
+		}
+		const int id = ids->arrow - 15 + (e->kind == EFFECT_SHATTER ? EFFECT_SHARD : e->kind);
+		const blob_t b = res(ARC_MAIN, id);
+		const int count = (int)rd16(b, 0);
+		if (count) draw_sprite(id, frame % count, VIEW_X + (int)e->x - g->cam_x - (int)rd16(b, 2) / 2, VIEW_Y + (int)e->y - g->cam_y - (int)rd16(b, 4) / 2, flip, 0);
 	}
 }
 
@@ -4084,6 +4761,7 @@ static void draw_map(void) {
 	}
 	draw_units();
 	draw_missiles();
+	draw_effects();
 	draw_blasts();
 	draw_fog();
 
@@ -4264,7 +4942,7 @@ static void draw_info(void) {
 		draw_icon(info(u->train - 1)->icon, 111, 242);
 		draw_progress(u->timer, is_building(u->train - 1) ? build_ticks(info(u->train - 1)) : train_ticks(info(u->train - 1)));
 	} else if (u->research) {
-		const bool church = (u->type & ~1) == 62;
+		const bool church = (u->type & ~1) == 62 || (u->type & ~1) == 80;
 		const char *label = localized(STR_UNITS, church ? 373 : 371, church ? "Researching:" : "Upgrading:");
 		draw_text((ids->font + 1), SDL_min(37, 107 - text_width((ids->font + 1), label)), 247, label, TEXT_GAME);
 		draw_icon(RESEARCH[u->research - 1].icon, 111, 242);
@@ -4295,6 +4973,7 @@ static void draw_info(void) {
 		SDL_snprintf(text, sizeof(text), "%d", type->range); draw_bonus(262, localized(STR_UNITS, 362, "Range:"), text, extra_range(u));
 		SDL_snprintf(text, sizeof(text), "%d", type->sight); draw_bonus(277, localized(STR_UNITS, 363, "Sight:"), text, extra_sight(u));
 		SDL_snprintf(text, sizeof(text), "%d", speed_of(u->type)); draw_value(292, localized(STR_UNITS, 364, "Speed:"), text);
+		if (type->flags & FLAG_MAGIC) { SDL_snprintf(text, sizeof(text), "%d", u->mana); draw_value(307, localized(STR_UNITS, 365, "Magic:"), text); }
 	}
 }
 
@@ -4413,6 +5092,19 @@ static int attack_icon(const unit_t *u) {
 	}
 }
 
+// The spells which are known, false if there are still places for the common commands. Everybody has to know them.
+static bool spell_commands(const unit_t *u) {
+	const auto g = &state.game;
+	for (int k = 0; k < g->selected; k++) if (g->unit[g->select[k]].type != u->type) return false;
+	const bool magician = u->type == 10 || u->type == 11;
+	if (magician) add_command(2, COMMAND_ATTACK, 0, u->type == 10 ? 99 : 102, 'a', u->type == 10 ? 296 : 303, "\x04""A\x01ttack");
+	for (int i = 0; i < SPELLS; i++) {
+		const spell_t *s = &SPELL[i];
+		if (s->cost && s->caster == u->type && (g->spells[u->owner] >> i & 1)) add_command(s->slot, COMMAND_CAST, i, s->icon, 'x', s->label, "Cast a Spell");
+	}
+	return magician;
+}
+
 // the buttons below the information depend on the selection
 static void update_commands(void) {
 	auto g = &state.game;
@@ -4465,6 +5157,7 @@ static void update_commands(void) {
 	bool sappers = true;
 	for (int k = 0; k < g->selected; k++) sappers &= is_sapper(g->unit[g->select[k]].type);
 	if (sappers) { add_command(8, COMMAND_DEMOLISH, 0, 142 + race, 'd', 354, "\x04""D\x01""emolish"); return; }
+	if (spell_commands(u)) return;
 	if (!workers) { // patrol and stand ground are not supported yet
 		add_command(3, COMMAND_UNUSED, 0, 178 + race, 'p', 352, "\x04P\x01""atrol");
 		add_command(4, COMMAND_UNUSED, 0, 180 + race, 't', 351, "S\x04t\x01""and Ground");
@@ -4513,13 +5206,14 @@ static void draw_status(void) {
 }
 
 // is this what the first selected unit is doing?
-static bool is_active(const int command) {
+static bool is_active(const command_t *c) {
 	const unit_t *u = &state.game.unit[state.game.select[0]];
-	switch (command) {
+	switch (c->command) {
 		case COMMAND_STOP: return u->order == ORDER_STOP;
 		case COMMAND_MOVE: return u->order == ORDER_MOVE;
 		case COMMAND_ATTACK: return u->order == ORDER_ATTACK || u->order == ORDER_WALL;
 		case COMMAND_DEMOLISH: return u->order == ORDER_DEMOLISH;
+		case COMMAND_CAST: return u->order == ORDER_CAST && c->arg == u->spell;
 		case COMMAND_HARVEST: case COMMAND_RETURN: return u->order == ORDER_HARVEST || u->order == ORDER_RETURN || u->order == ORDER_DEPOT;
 		default: return false;
 	}
@@ -4657,7 +5351,7 @@ static void draw_game(void) {
 		if (!c->command) continue;
 		const int x = 9 + (slot % 3) * 56, y = 340 + (slot / 3) * 47;
 		draw_icon(c->icon, x, y);
-		if (is_active(c->command)) draw_rect(x, y, 46, 38, find_color(0, 252, 0));
+		if (is_active(c)) draw_rect(x, y, 46, 38, find_color(0, 252, 0));
 	}
 	draw_status();
 
@@ -4967,6 +5661,7 @@ static void execute(const action_t *a) {
 				break;
 			case DO_TRAIN: if (house && a->arg < UNIT_TYPES && !is_building(a->arg) && info(a->arg) && has_needed(a->player, a->arg)) train_unit(i, a->arg); break;
 			case DO_UPGRADE: if (house && is_building(a->arg) && info(a->arg) && has_needed(a->player, a->arg)) upgrade_building(i, a->arg); break;
+			case DO_CAST: if (!house && a->arg < SPELLS && on_map(a->x / TILE, a->y / TILE) && a->target < g->units) order_cast(i, a->arg, a->x / TILE, a->y / TILE, a->target); break;
 			case DO_RESEARCH: if (house && a->arg < UPGRADES) start_research(i, a->arg); break;
 			case DO_CANCEL: if (house) cancel_building(i); break;
 			case DO_UNLOAD: if (is_transport(u->type)) unload(i); break;
@@ -4995,10 +5690,11 @@ static void give_order(const int command, const int mx, const int my, const int 
 	int speaker = -1;
 	for (int k = 0; k < g->selected && speaker < 0; k++) {
 		const unit_t *u = &g->unit[g->select[k]];
-		if (u->owner == g->player && !is_building(u->type) && g->select[k] != target) speaker = g->select[k];
+		if (u->owner == g->player && !is_building(u->type) && (g->select[k] != target || command == COMMAND_CAST)) speaker = g->select[k];
 	}
 	if (speaker < 0) return;
-	issue_selected(DO_ORDER, command, mx, my, target);
+	if (command == COMMAND_CAST) issue_selected(DO_CAST, g->spell, mx, my, target);
+	else issue_selected(DO_ORDER, command, mx, my, target);
 	speak(&g->unit[speaker], SPEECH_ORDER);
 	state.sound.unit = 0;
 	if (target < 0) { g->mark_x = mx; g->mark_y = my; g->mark_ticks = MARK_TICKS; }
@@ -5013,6 +5709,12 @@ static void run_command(const int slot) {
 	switch (c.command) {
 		case COMMAND_STOP: issue_selected(DO_STOP, 0, 0, 0, -1); break;
 		case COMMAND_MOVE: case COMMAND_ATTACK: case COMMAND_HARVEST: case COMMAND_DEMOLISH: g->targeting = c.command; break;
+		case COMMAND_CAST:
+			if (!(g->cheats & CHEAT_MAGIC) && u->mana < SPELL[c.arg].cost) { message(localized(STR_UNITS, 384, "Not enough mana to cast spell.")); break; }
+			g->spell = c.arg;
+			if (c.arg == SPELL_EYE) { issue_selected(DO_CAST, c.arg, u->x * TILE, u->y * TILE, -1); speak(u, SPEECH_ORDER); }
+			else g->targeting = COMMAND_CAST;
+			break;
 		case COMMAND_RETURN: issue_selected(DO_RETURN, 0, 0, 0, -1); break;
 		case COMMAND_PAGE: g->page = c.arg; break;
 		case COMMAND_PLACE: if (can_pay(g->player, info(c.arg))) g->place = c.arg; break;
@@ -5146,6 +5848,7 @@ static void enter_cheat(const char *text) {
 	static const struct { const char *text; int flag; } toggles[] = {
 		{ "it is a good day to die", CHEAT_GOD }, { "make it so", CHEAT_BUILD }, { "hatchet", CHEAT_HATCHET },
 		{ "on screen", CHEAT_SIGHT }, { "never a winner", CHEAT_NEVER }, { "disco", CHEAT_DISCO },
+		{ "every little thing she does", CHEAT_MAGIC },
 	};
 	for (int i = 0; i < (int)SDL_arraysize(toggles); i++) {
 		if (SDL_strcasecmp(text, toggles[i].text)) continue;
@@ -5327,6 +6030,7 @@ static void populate(const blob_t f, const int players, const int side[NET_PLAYE
 	const blob_t allowed = pud_chunk(f, "ALOW"); // only maps with restrictions have it
 	for (int i = 0; allowed.size >= 384 && i < PLAYERS; i++) {
 		g->allowed[i] = rd32(allowed, (size_t)i * 4);
+		g->spells[i] |= rd32(allowed, 64 + (size_t)i * 4);
 		g->spells_allowed[i] = rd32(allowed, 128 + (size_t)i * 4);
 		g->upgrades_allowed[i] = rd32(allowed, 256 + (size_t)i * 4);
 	}
@@ -5745,7 +6449,7 @@ static uint64_t game_hash(void) {
 	for (int i = 0; i < g->units; i++) {
 		const unit_t *u = &g->unit[i];
 		if (!u->used) continue;
-		const int values[] = { i, u->type, u->owner, u->order, u->x, u->y, u->ox, u->oy, u->hp, u->train, u->research };
+		const int values[] = { i, u->type, u->owner, u->order, u->x, u->y, u->ox, u->oy, u->hp, u->train, u->research, u->mana, u->invisible + u->armored + u->bloodlust + u->haste + u->shield };
 		for (int k = 0; k < (int)SDL_arraysize(values); k++) *mix = (*mix ^ (uint32_t)values[k]) * 0x100000001b3u;
 	}
 	for (int k = 0; k < NET_PLAYERS; k++) *mix = (*mix ^ (uint32_t)(g->gold[k] + g->lumber[k] * 7 + g->oil[k] * 49) ^ g->researched[k]) * 0x100000001b3u;
@@ -6469,6 +7173,8 @@ static void update_game(void) {
 	if (g->mark_ticks) g->mark_ticks--;
 	update_missiles();
 	update_blasts();
+	update_effects();
+	update_runes();
 	if (g->target_ticks) g->target_ticks--;
 	for (int i = 0; i < g->units; i++) if (g->unit[i].used) update_unit(i);
 	update_computer();
