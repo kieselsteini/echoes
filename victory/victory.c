@@ -1214,7 +1214,7 @@ static void find_player(const int x, const int y, int *out_x, int *out_y) {
 
 // find a free place with grass
 static void find_grass(const int x, const int y, int *out_x, int *out_y) {
-	for (int r = 2; r < 17; ++r) for (int i = maxi(x - r, 1); i <= mini(x + r, MAP_MAX); ++i) for (int j = maxi(y - r, 1); j <= mini(y + r, MAP_MAX); ++j) {
+	for (int r = 2; r < 16; ++r) for (int i = maxi(x - r, 1); i <= mini(x + r, MAP_MAX); ++i) for (int j = maxi(y - r, 1); j <= mini(y + r, MAP_MAX); ++j) {
 		if ((i != x - r) && (i != x + r) && (j != y - r) && (j != y + r)) continue;
 		if ((state.world.terrain[i][j] > TERRAIN_GRASS) || state.world.place[i][j]) continue;
 		*out_x = i; *out_y = j;
@@ -2192,12 +2192,15 @@ static void ai_send(mover_t *m, const int x, const int y) {
 	mover_goto(m, x, y); mover_command(m, CMD_MOVE);
 }
 
-// send a mover to the nearest unit of the player
-static void ai_hunt(mover_t *m) {
+// send a mover to the unit of the player which is the nearest one to a position
+static void ai_hunt_from(mover_t *m, const int from_x, const int from_y) {
 	int x, y;
-	find_player(m->x, m->y, &x, &y);
+	find_player(from_x, from_y, &x, &y);
 	ai_send(m, x, y);
 }
+
+// send a mover to the nearest unit of the player
+static void ai_hunt(mover_t *m) { ai_hunt_from(m, m->x, m->y); }
 
 // repair damaged houses and defend them
 static void ai_repair(player_t *p) {
@@ -2292,18 +2295,20 @@ static void ai_guards(player_t *p) {
 			}
 			ai->index++;
 			return;
-		case 2: if (ai->timer-- <= 0) { ai->stage = 1; ai->index = 1; } return;
+		case 2: if (ai->timer > 0) ai->timer--; else { ai->stage = 3; ai->index = 1; } return;
+		case 3: ai->stage = 1; return;
 	}
 }
 
 // from time to time a wanderer shows up
 static void ai_wanderer(player_t *p) {
 	mover_t *m = &p->movers[1];
-	if ((state.world.guest_clock == 25) && (m->exist == 1)) ai_hunt(m);
+	if ((state.world.guest_clock == 25) && (m->exist == 1)) ai_hunt_from(m, 1, 5); // always seen from the starting point
 	if (state.world.guest_clock < 150 - state.campaign.difficulty * 50) { state.world.guest_clock++; return; }
 	state.world.guest_clock = 0;
 	if (m->exist || state.world.place[1][5]) return;
 	mover_create(m, PLACE_ENEMY + 201, 2, 1 + SDL_rand(8), 1, 5, 0);
+	m->hx = m->hy = 10; // guards are sending the wanderer to this place
 	ai_hunt(m);
 }
 
@@ -3383,11 +3388,10 @@ static void draw_game(void) {
 static int check_goal(void) {
 	const auto w = &state.world;
 	const player_t *own = &state.players[0], *enemy = &state.players[1];
-	int own_movers = 0, own_houses = 0, own_ready = 0, enemies = 0;
+	int own_movers = 0, own_houses = 0, enemies = 0;
 	for (int i = 1; i < MOVER_COUNT; ++i) { own_movers += own->movers[i].exist != 0; if (w->goal == 0) enemies += enemy->movers[i].exist == 1; }
 	for (int i = 0; i < HOUSE_COUNT; ++i) {
 		own_houses += own->houses[i].state != HOUSE_NONE;
-		own_ready += (own->houses[i].state != HOUSE_NONE) && (own->houses[i].state != HOUSE_RUIN);
 		enemies += enemy->houses[i].state != HOUSE_NONE;
 	}
 	const bool guest_seen = on_map(w->guest_x, w->guest_y) && w->seen[w->guest_x][w->guest_y];
@@ -3397,7 +3401,7 @@ static int check_goal(void) {
 			if (w->place[w->goal_x][w->goal_y] == PLACE_PLAYER + 201) return 1;
 			return own_movers ? 0 : 2;
 		case 2: // build a village
-			if (own_ready >= w->goal_value) return 1;
+			if (own_houses >= w->goal_value) return 1; // ruins are counted as long as somebody of the house is alive
 			return own_movers || own_houses ? 0 : 2;
 		case 4: // kill somebody
 			if (guest_seen && !enemy->movers[1].exist) return 1;
