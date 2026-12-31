@@ -207,7 +207,7 @@ and everybody sees who has typed one. `showpath`, `unite the clans`, `you pitifu
 seven computers. Side, resources, landscape, starting units and the number of opponents can be chosen. All computers
 work together against the player: they found a town, research upgrades, build ships and flying units and attack. Their
 magicians cast the spells they know. New soldiers guard the
-side of the base which faces the enemy and go back if they are outnumbered. The attacks come in waves against the regions
+side of the base which faces the enemy and go back if they are outnumbered. Walls in their way are torn down. The attacks come in waves against the regions
 far away from the hall, transports carry troops over the water with an escort of ships. A computer which has lost nearly
 all of its buildings attacks with everything it has.
 

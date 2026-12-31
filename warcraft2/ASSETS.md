@@ -351,9 +351,18 @@ Entry 228 of `MAINDAT.WAR`. It starts with a table of `u16` offsets, indexed by 
 | `0x22` | number of build list entries wanted |
 
 The build list is one byte per entry, ended by `0xFF`. Values below 128 are unit types (the script uses the even human type, the orc type is the next one), values from 128 on are research. Their meaning
-has been derived from the order of the lists *(assumed)*: 128, 129 arrows; 130 rangers; 131 to 133 longbow, scouting and
-marksmanship; 134, 135 swords; 136, 137 shields; 138, 139 catapults; 140, 141 ship cannons; 142, 143 ship armor; 144 paladins;
-145 to 151 spells; 152 keep; 153 castle.
+is stored in tables of `WAR2.EXE` (`0x81348` to `0x81490`, one for each kind of house):
+
+| Values | Humans / orcs |
+|---|---|
+| 128, 129 | arrows / axes |
+| 130, 131, 132, 133 | rangers / berserkers, marksmanship / regeneration, longbow / light axes, scouting |
+| 134, 135 - 136, 137 - 138, 139 | weapons, shields, catapults |
+| 140, 141 - 142, 143 | ship cannons, ship armor |
+| 144, 145, 146 | paladins / ogre-magi, healing / bloodlust, exorcism / runes |
+| 147, 148, 149 | flame shield / raise dead, slow / haste, invisibility / whirlwind |
+| 150, 151 | polymorph / unholy armor, blizzard / death and decay |
+| 152, 153 | keep, castle |
 
 The pace list has a `u16` for each of the 35 building types from the farm (58) on. An idle building counts once every four ticks
 and starts to train or to research when it reaches the number. `0xFFFF` means never.
@@ -653,6 +662,23 @@ Barracks and shipyards go through a list and train the first unit which fits, ev
   catapult, archers, catapults.
 - Shipyard: the first tanker, destroyer and transport; with a chance of 1/4 a destroyer, 1/8 each a battleship, submarine and transport; then
   tankers, destroyers, battleships, transports, submarines.
+
+Some houses wait as long as the player wants a kind of soldier but has not got a single one:
+
+| House | Waits for |
+|---|---|
+| lumber mill, foundry, church | the first archer, destroyer, knight |
+| smith | the first knight or footman, if both are missing |
+| mage tower, aviary, inventor | the same, if there are barracks; the tower also trains the first mage before it does research |
+
+Idle tankers go to the own platform with oil which has the smallest sum of its distance to the harbor and half its distance to the
+tanker. Only if there is none, they build one on the patch closest to the harbor.
+
+Units of the computers attack walls which stop them. The engine looks for the way with the fewest walls once a soldier cannot get
+any closer to its goal, workers and sappers do not do this.
+
+Catapults and battleships also give up a fight, once in range, if friends are next to the target: one for the humans, three for
+the computers. Orders of the player are not affected.
 
 ## Missiles
 

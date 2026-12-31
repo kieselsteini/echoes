@@ -2881,11 +2881,67 @@ static bool is_unseen(const unit_t *u, const int owner) {
 	return u->invisible || ((unit_info(u)->flags & FLAG_SUBMERGED) && !is_detected(u, owner));
 }
 
+// The number of walls below a unit at a place, -1 if there is something else. Units do not count, they will move on.
+static int count_walls(const int x, const int y, const int span) {
+	int n = 0;
+	for (int v = y; v < y + span; v++) for (int u = x; u < x + span; u++) {
+		if (wall_at(u, v)) n++;
+		else if (!is_ground(u, v)) return -1;
+	}
+	return n;
+}
+
+// The first wall on the way to a goal which has the fewest of them, false if there is a way around or none at all.
+static bool find_wall(const unit_t *u, const int left, const int top, const int size, const int range, int *px, int *py) {
+	static uint16_t queue[MAP_MAX * MAP_MAX], from[MAP_MAX * MAP_MAX];
+	static uint8_t cost[MAP_MAX * MAP_MAX]; // walls on the way, 255 is unknown
+	const int w = state.game.width, span = on_grid(u->type) ? 2 : 1, start = u->y * w + u->x;
+	memset(cost, 255, sizeof(cost));
+	cost[start] = 0;
+	int goal = -1;
+	for (int walls = 0, any = 1; any && goal < 0 && walls < 8; walls++) { // all places behind one more wall at a time
+		int head = 0, tail = 0;
+		any = 0;
+		for (int c = 0; c < w * state.game.height; c++) if (cost[c] == walls) queue[tail++] = (uint16_t)c;
+		while (head < tail && goal < 0) {
+			const int c = queue[head++], x = c % w, y = c / w;
+			any = 1;
+			if (square_distance(x, y, span, left, top, size) <= range) { goal = c; break; }
+			for (int d = 0; d < 8; d++) {
+				const int nx = x + DIR_X[d] * span, ny = y + DIR_Y[d] * span, n = ny * w + nx;
+				if (!on_map(nx, ny) || !on_map(nx + span - 1, ny + span - 1) || cost[n] <= walls) continue;
+				const int more = count_walls(nx, ny, span);
+				if (more < 0 || (more && cost[n] == walls + 1)) continue;
+				cost[n] = (uint8_t)(walls + (more > 0));
+				from[n] = (uint16_t)c;
+				if (!more) queue[tail++] = (uint16_t)n;
+			}
+		}
+	}
+	if (goal < 0 || !cost[goal]) return false;
+	int first = -1;
+	for (int c = goal; c != start; c = from[c]) if (count_walls(c % w, c / w, span) > 0) first = c;
+	for (int y = first / w; y < first / w + span; y++) for (int x = first % w; x < first % w + span; x++) if (wall_at(x, y)) { *px = x; *py = y; }
+	return first >= 0;
+}
+
+// The soldiers of the computers tear down the walls which stop them.
+static bool breach(unit_t *u, const int x, const int y, const int size, const int range) {
+	const info_t *type = unit_info(u);
+	if (is_human(u->owner) || !state.game.computer[u->owner].active || is_flyer(u->type) || is_naval(u->type) || is_worker(u->type) || (type->flags & FLAG_SAPPER) || !(type->basic + type->pierce)) return false;
+	if (u->order != ORDER_ATTACK && u->order != ORDER_PATROL && u->order != ORDER_MOVE) return false;
+	int wx, wy;
+	if (!find_wall(u, x, y, size, SDL_max(range, 1), &wx, &wy)) return false;
+	set_order(u, ORDER_WALL, wx, wy, -1); // the plan goes on when it is done
+	return true;
+}
+
 // walk one tile towards the goal, false if there is no way
 static bool walk(const int i, const int x, const int y, const int size, const int range) {
 	unit_t *u = &state.game.unit[i];
 	if (u->blocked) { u->blocked--; return false; }
 	const int d = find_step(u, x, y, size, range);
+	if (d < 0 && breach(u, x, y, size, range)) return false;
 	if (d < 0) { // The whole surroundings have been searched. These orders go on until there is a way, the others give up soon.
 		if (u->order == ORDER_ATTACK || u->order == ORDER_HARVEST || u->order == ORDER_RETURN || u->order == ORDER_BOARD || (u->order == ORDER_MOVE && u->target >= 0)) u->blocked = BLOCKED_TICKS;
 		return false;
@@ -2923,7 +2979,7 @@ static bool can_attack(const unit_t *a, const unit_t *t) {
 	return from->targets & (is_naval(t->type) || is_platform(t->type) ? 2 : 1);
 }
 
-// Catapults and battleships do not start a fight on their own if it would hurt their friends: computers accept two of
+// Catapults and battleships do not fight on their own if it would hurt their friends: computers accept two of
 // them next to the target, for others there must be none.
 static bool is_risky(const unit_t *u, const unit_t *t) {
 	const auto g = &state.game;
@@ -4161,6 +4217,7 @@ static void follow_attack(const int i) {
 	const int size = unit_info(t)->size;
 	if (!can_attack(u, t)) { set_order(u, ORDER_MOVE, t->x, t->y, -1); return; }
 	if (unit_distance(u, t->x, t->y, size) > range_of(u)) { walk(i, t->x, t->y, size, range_of(u)); return; }
+	if ((u->eager || !is_human(u->owner)) && is_risky(u, t)) { halt(u); return; } // friends have come too close
 	face(u, t->x + size / 2, t->y + size / 2);
 	u->working = true; // the script tells when the target is hit
 }
@@ -4498,16 +4555,18 @@ static int listed_research(const int entry) {
 	switch (entry) { // index of RESEARCHES
 		case 128: case 129: return 3; // arrows
 		case 130: return 4;
-		case 131: return 6;
-		case 132: return 5;
-		case 133: return 7;
+		case 131: return 7; // marksmanship
+		case 132: return 6; // longbow
+		case 133: return 5; // scouting
 		case 134: case 135: return 0; // swords
 		case 136: case 137: return 1; // shields
 		case 138: case 139: return 2; // catapults
 		case 140: case 141: return 8; // ship cannons
 		case 142: case 143: return 9; // ship armor
 		case 144: return 10; // paladins
-		default: return entry >= 145 && entry <= 151 ? entry - 145 + 11 : -1; // spells
+		case 147: return 14; // flame shield
+		case 148: return 13; // slow
+		default: return entry >= 145 && entry <= 151 ? entry - 145 + 11 : -1; // the other spells
 	}
 }
 
@@ -4524,6 +4583,27 @@ static bool is_rested(const int owner, const unit_t *b) {
 // the oil costs cannot be paid without tankers
 static bool can_save(const int owner, const info_t *what) {
 	return state.game.oil[owner] >= what->oil || count_units(owner, UNIT_TANKER + state.game.computer[owner].side) > 0;
+}
+
+// does a computer want units of a type but has not got a single one
+static bool is_missing(const int owner, const int var, int type) {
+	const computer_t *c = &state.game.computer[owner];
+	type += c->side;
+	const int better = promoted(owner, type);
+	return c->var[var] && !count_units(owner, type) && (better == type || !count_units(owner, better));
+}
+
+// The soldiers are more important than research, gryphons and machines: some houses wait for the first one of a kind.
+static bool holds_back(const int owner, const int house) {
+	const bool soldiers = is_missing(owner, AI_KNIGHTS, UNIT_KNIGHT) && is_missing(owner, AI_FOOTMEN, UNIT_FOOTMAN);
+	switch (house) {
+		case UNIT_MILL: return is_missing(owner, AI_ARCHERS, UNIT_ARCHER);
+		case UNIT_FOUNDRY: return is_missing(owner, AI_DESTROYERS, UNIT_DESTROYER);
+		case UNIT_CHURCH: return is_missing(owner, AI_KNIGHTS, UNIT_KNIGHT);
+		case UNIT_SMITH: return soldiers;
+		case UNIT_MAGE_TOWER: case UNIT_AVIARY: case UNIT_INVENTOR: return soldiers && has_building(owner, UNIT_BARRACKS);
+		default: return false;
+	}
 }
 
 // follow an entry of the build list which is not a building, false if it is worth to wait for the resources
@@ -4548,7 +4628,8 @@ static bool advance(const int owner, const int entry, const int step) {
 	const research_t *r = &RESEARCHES[which];
 	if (has_upgrade(owner, r->id[side] + step)) return true;
 	const int id = next_upgrade(owner, r);
-	if (id < 0 || !can_save(owner, &RESEARCH[id])) return true;
+	if (id < 0 || !can_save(owner, &RESEARCH[id]) || holds_back(owner, r->house)) return true;
+	if (r->house == UNIT_MAGE_TOWER && is_missing(owner, AI_MAGES, UNIT_MAGE)) return true;
 	for (int i = 0; i < g->units; i++) {
 		const unit_t *b = &g->unit[i];
 		if (!b->used || b->owner != owner || b->built || b->train || b->research || (b->type & ~1) != r->house || !is_rested(owner, b)) continue;
@@ -4624,6 +4705,13 @@ static int wanted_lumberjacks(const int owner, const int workers) {
 }
 
 static int land_at(int x, int y);
+static int sea_at(int x, int y);
+
+// is one of the grid cells around a building part of this sea
+static bool touches_sea(const unit_t *b, const int sea) {
+	for (int y = b->y - 2; y < b->y + 5; y++) for (int x = b->x - 2; x < b->x + 5; x++) if (sea_at(x, y) == sea) return true;
+	return false;
+}
 
 // the gold mine with the shortest way to the hall, the one of the worker counts half
 static bool gather_gold(const int i) {
@@ -4686,6 +4774,7 @@ static const struct { uint8_t house, var, type, mode, chance; } TRAINING[] = {
 
 static void train_wanted(const int owner, const int house) {
 	const computer_t *c = &state.game.computer[owner];
+	if (holds_back(owner, state.game.unit[house].type & ~1)) return;
 	for (int k = 0; k < (int)SDL_arraysize(TRAINING); k++) {
 		const auto t = &TRAINING[k];
 		if (t->house != (state.game.unit[house].type & ~1) || !c->var[t->var]) continue;
@@ -4699,30 +4788,41 @@ static void train_wanted(const int owner, const int house) {
 	}
 }
 
-// an idle tanker takes oil from a platform or builds one
+// An idle tanker takes oil from the own platform with the shortest way to its harbor, the way of the tanker counts half.
+// If there is no oil left it builds a new one on the patch which is the closest to the harbor.
 static void drill(const int owner, const int i) {
 	auto g = &state.game;
 	unit_t *u = &g->unit[i];
-	const int type = UNIT_PLATFORM + g->computer[owner].side;
-	int platform = -1, patch = -1, near = INT32_MAX, close = INT32_MAX;
+	const int type = UNIT_PLATFORM + g->computer[owner].side, sea = sea_at(u->x, u->y);
+	int harbor = -1, platform = -1, patch = -1;
+	for (int k = 0, near = INT32_MAX; k < g->units; k++) {
+		const unit_t *b = &g->unit[k];
+		if (!b->used || b->dying || b->built || b->owner != owner || !(is_shipyard(b->type) || is_refinery(b->type)) || !touches_sea(b, sea)) continue;
+		const int d = unit_distance(u, b->x, b->y, 3);
+		if (d < near) { near = d; harbor = k; }
+	}
+	if (harbor < 0) return;
+	const unit_t *h = &g->unit[harbor];
 	bool building = false;
 	explore(u);
-	for (int k = 0; k < g->units; k++) {
+	for (int k = 0, near = INT32_MAX, close = INT32_MAX; k < g->units; k++) {
 		const unit_t *e = &g->unit[k];
 		if (!e->used || e->dying) continue;
 		building |= e->owner == owner && is_tanker(e->type) && e->order == ORDER_BUILD;
-		const int d = unit_distance(u, e->x, e->y, 3);
-		if (e->type == type && e->owner == owner && !e->built && d < near) { near = d; platform = k; }
-		if (e->type != UNIT_PATCH || d >= close) continue;
+		const int way = square_distance(h->x, h->y, 3, e->x, e->y, 3), d = way + unit_distance(u, e->x, e->y, 3) / 2;
+		if (e->type == type && e->owner == owner && !e->built && e->value > 0 && d < near && touches_sea(e, sea)) { near = d; platform = k; }
+		if (e->type != UNIT_PATCH || way >= close) continue;
 		bool access = false; // from the grid cells around it
 		for (int y = e->y - 3; y < e->y + 5; y++) for (int x = e->x - 3; x < e->x + 5; x++) access |= on_map(x, y) && reached[y * g->width + x] && square_distance(x, y, 2, e->x, e->y, 3) <= 2;
-		if (access) { close = d; patch = k; }
+		if (access) { close = way; patch = k; }
 	}
-	const bool more = count_units(owner, type) * 2 < count_units(owner, UNIT_TANKER + g->computer[owner].side);
-	if (patch >= 0 && !building && more && can_pay(owner, info(type))) {
+	if (platform >= 0) {
+		u->mine = (int16_t)platform;
+		set_order(u, ORDER_HARVEST, g->unit[platform].x, g->unit[platform].y, platform);
+	} else if (patch >= 0 && !building && can_pay(owner, info(type))) {
 		u->build = (uint8_t)type;
 		set_order(u, ORDER_BUILD, g->unit[patch].x, g->unit[patch].y, -1);
-	} else if (platform >= 0) { u->mine = (int16_t)platform; set_order(u, ORDER_HARVEST, g->unit[platform].x, g->unit[platform].y, platform); }
+	}
 }
 
 // waiting ships leave the surroundings of a shipyard, or the next ship cannot leave it
