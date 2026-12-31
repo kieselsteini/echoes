@@ -14,9 +14,15 @@ These engines are developed with full AI assistance. They may deviate from the o
 | :---: | --- | --- | :---: |
 | <a href="warcraft1/"><img src="warcraft1/screenshots/title.png" width="240" alt="Title screen of Warcraft: Orcs & Humans"></a> | **Warcraft: Orcs & Humans** (Blizzard 1994) | [warcraft1](warcraft1/) ([war1.c](warcraft1/war1.c)) | ~95% |
 | <a href="victory/"><img src="victory/screenshots/title.png" width="240" alt="Title screen of Victory"></a> | **Victory** (TopWare 1996) | [victory](victory/) ([victory.c](victory/victory.c)) | ~90% |
-| <a href="warcraft2/"><img src="warcraft2/screenshots/title.png" width="240" alt="Title screen of Warcraft II: Tides of Darkness"></a> | **Warcraft II: Tides of Darkness** (Blizzard 1995) | [warcraft2](warcraft2/) ([war2.c](warcraft2/war2.c)) | ~60% |
+| <a href="warcraft2/"><img src="warcraft2/screenshots/title.png" width="240" alt="Title screen of Warcraft II: Tides of Darkness"></a> | **Warcraft II: Tides of Darkness** (Blizzard 1995) | [warcraft2](warcraft2/) ([war2.c](warcraft2/war2.c)) | ~90% |
 
 Completeness is a rough estimate of how much of the original game is implemented, not a measured value.
+
+### What works
+
+- **Warcraft: Orcs & Humans**: both campaigns with briefings and cutscenes, custom games, computer opponents, saved games and network games for two players. High resolution and fog of war are optional additions.
+- **Victory**: the campaign with its 25 regions and three difficulty levels, and saved games. Duels over the network, high resolution and fog of war are additions.
+- **Warcraft II: Tides of Darkness**: both campaigns with all 28 missions, own scenarios and map files, all spells, ships and flying units, computer opponents, saved games and matches for up to eight players. The intro and the endings from the CD are missing, and allied towns do not work on their own until they are rescued. See [Not yet there](warcraft2/README.md#not-yet-there).
 
 See the README in each game's directory for the required data files, building and controls.
 
