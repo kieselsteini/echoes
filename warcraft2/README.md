@@ -185,15 +185,15 @@ once more.
 | `you pitiful worm` | the mission is lost |
 | `never a winner` | the mission neither ends with victory nor with defeat (switch) |
 | `disco` | plays another song (switch) |
-| `every little thing she does` | magicians always have all of their mana (switch) |
-| `tigerlily` | allows to jump to a mission with `human 1` to `human 14` and `orc 1` to `orc 14` (full version) |
+| `every little thing she does` | magicians know all spells and always have all of their mana (switch) |
+| `deck me out` | all upgrades of weapons, shields, ships, siege engines and rangers or berserkers |
+| `there can be only one` | the end of the campaign (full version) |
+| `noglues` | no acts, briefings and statistics between the missions, until it is typed again (full version) |
+| `tigerlily` | allows to jump to a mission with `human 1` to `human 14` and `orc 1` to `orc 14`, until the game is closed (full version) |
 
 In a match the host chooses in the lobby if cheats are allowed ("Cheat-Codes: zugelassen"). They count for all players then,
-and everybody sees who has typed one. `showpath`, `unite the clans`, `you pitiful worm`, `never a winner` and `tigerlily` only
-work for a single player. What is no cheat is sent as a message.
-
-Not available yet: `deck me out` (all upgrades), and because the engine does not have what they act on:
-`noglues` (magic traps), `there can be only one` (end of the campaign).
+and everybody sees who has typed one. `showpath`, `unite the clans`, `you pitiful worm`, `never a winner`, `tigerlily`,
+`there can be only one` and `noglues` only work for a single player. What is no cheat is sent as a message.
 
 ## Own scenarios
 

@@ -199,6 +199,8 @@ The data is organized as one table per property, indexed by the unit type:
 
 | Offset | Type per unit | Property |
 |--------|---------------|----------|
+| 0 | u16 | number of the building site in the table of the pictures, see below |
+| 220 | u16 × 127, 4 rows | pictures, see below |
 | 1236 | u32 | sight range |
 | 1676 | u16 | hit points |
 | 2006 | u8 | build time |
@@ -221,6 +223,30 @@ The data is organized as one table per property, indexed by the unit type:
 | 4924 | u16 | points for the player who destroys it |
 | 5144 | u8 | what it can attack: 1 land, 2 sea, 4 air |
 | 5254 | u32 | flags: bit 0 land, 1 flying, 3 ship, 5 building, 6 submerged, 7 finds submerged ships, 8 worker, 10 transport, 11 platform, 12 hall, 14 attacks the ground, 16 building at the coast, 15 undead, 17 magician, 19 can attack, 27 can be healed |
+
+### Pictures of the units
+
+The table at 220 has four rows with 127 values each: pictures which are the same everywhere, then those of the forest, the
+winter and the wasteland. `0xFFFF` is no picture. The lower 15 bits are the entry of `MAINDAT.WAR` plus 1000, bit 15 marks a
+picture which several types share. The engine uses the table of the full version for everything. Its numbers are:
+
+| Number | Picture |
+|--------|---------|
+| 0 - 104 | the unit types |
+| 105 | corpses |
+| 106 - 109 | ruins of buildings with 1×1 to 4×4 tiles: 188 and 121 (forest), 189 and 163 (winter), 190 and 191 (wasteland) |
+| 110 - 115 | workers with lumber (humans, orcs) and gold, loaded tankers |
+| 116 - 126 | building sites: on land, harbor, oil platform, refinery and foundry (humans, orcs), wall |
+
+The building site of a type is 110 plus the value at the offset 0. It shows its frames 0 and 1 during the first two quarters
+of the construction, the third and fourth one show frame 1 of the building itself.
+
+A building which is destroyed or cancelled and an exhausted gold mine become a ruin of their size. Its script is number 4 of the
+type in the animation scripts, or 5 for platforms and buildings at the coast: two frames with 200 ticks each. Frames 0 and 1
+are the ground on land, 2 and 3 the debris in the water. Units walk over it.
+
+Whoever cancels a construction gets back three quarters of the gold and the lumber, but no oil. Training, research and the
+extension of a building return everything.
 
 ## Upgrade data
 
@@ -613,9 +639,8 @@ The heroes share sprites with other units, only their icons differ. Magicians am
 | 53 | Zuljin | axethrower | 35 |
 
 - 16 and 17 are workers which only move, stop and fight. No map contains them, see "Goals of the missions".
-- The runestone (102) has the sprite 181 *(chosen by its look)*.
 - Walls (103, 104) are units while a worker builds them, then they become a part of the map. The button exists only in
-  multiplayer matches and needs bit 31 of the `ALOW` section. The sprites 164 and 165 are *(assumed)*.
+  multiplayer matches and needs bit 31 of the `ALOW` section.
 - 20 to 25, 34 to 37, 44, 46 to 48 and 54 have no name and are not used by any map.
 
 ## Minimap
@@ -639,18 +664,14 @@ Observed in a video of the original:
 - The water moves by rotating ranges of the palette of the tileset: 38-47 and 240-244 one step every 200 ms, the
   colour of an entry moves to the next one. 48-56 must not be rotated, the rocks use them.
 - Ships which lie still are drawn one pixel higher every second interval of about 1.7 s.
-- A building in the water starts with its own site: `MAINDAT.WAR` 263 harbor, 264 refinery *(assumed, the foundry
-  too)*, 265 oil platform. The second half of the construction shows frame 1 of the building.
 - Frame 2 of an oil platform is shown while a tanker is inside of it.
 - Unit 57 is the animal of the tileset: sprite 64 sheep (forest), 66 seal (winter), 65 pig (wasteland), icon 115.
 
 ## Units of the later missions
 
-The sprites of the units follow their numbers only loosely, the table of the engine lists them. The buildings are
-those of the winter, the forest and wasteland ones are 42 entries before them (scout, guard and cannon towers 89, mage
-tower and temple of the damned 76, the dark portal 167 has only one look). Missiles around the arrow (339): 324
+The sprites of the units are listed in the unit data, see "Pictures of the units". Missiles around the arrow (339): 324
 lightning, 325 hammer, 326 dragon breath, 328 flame of daemons, 334 death knight, 338 bolt, 341 torpedo, 350 rock of a
-catapult, 353 the shadow of flying units. These assignments were made by looking at the pictures *(assumed)*.
+catapult, 353 the shadow of flying units. These assignments of the missiles were made by looking at the pictures *(assumed)*.
 
 ## Goals of the missions
 

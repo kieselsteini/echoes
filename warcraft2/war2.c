@@ -83,7 +83,7 @@ enum {
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 14,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 15,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
@@ -143,16 +143,16 @@ enum {
 	UNIT_MAGE_TOWER = 80, UNIT_SMITH = 82, UNIT_KEEP = 88, UNIT_CASTLE = 90, UNIT_GUARD_TOWER = 96, UNIT_CANNON_TOWER = 98,
 	UNIT_TANKER = 26, UNIT_DESTROYER = 30, UNIT_ZULJIN = 53, UNIT_SHIPYARD = 72, UNIT_FOUNDRY = 78, UNIT_REFINERY = 84, UNIT_PLATFORM = 86,
 	UNIT_EYE = 45, UNIT_SKELETON = 55, UNIT_CORPSE = 105, // made by spells, the corpse is only used for its scripts
+	UNIT_RUIN = 106, // what is left of a building with 1x1 tiles, those of the bigger ones follow
+	LOOK_SITES = 110, // the building sites follow the units in the table of the pictures
 	UNIT_CRITTER = 57, // sheep, seals and pigs
 	UNIT_TRANSPORT = 28, UNIT_GRYPHON = 42, UNIT_DRAGON = 43, UNIT_DAEMON = 56, UNIT_PORTAL = 101, UNIT_RUNESTONE = 102,
 	CARGO_MAX = 6, TOWER_RELOAD = 60, SHADOW_DEPTH = 32, // pixels of the shadow below a flyer
 	DETECT_REACH = 6, // tiles, how far submerged ships are found
 	SHORE_REACH = 3, // tiles of the coast lie between a ship and the land
 	UNIT_PATCH = 93, UNIT_CIRCLE = 100, // oil and the circle of power
-	RES_TANKER_LOADED = 126, RES_PATCH = 118, RES_SHEEP = 64, RES_PIG = 65, CRITTER_REST = 150, ROCK_TIME = 1714, // milliseconds
-	RES_SITE_SHIPYARD = 263, RES_SITE_WORKS = 264, RES_SITE_PLATFORM = 265, // building sites in the water
+	RES_TANKER_LOADED = 126, CRITTER_REST = 150, ROCK_TIME = 1714, // milliseconds
 	CYCLE_TIME = 200, // milliseconds between two steps of the water
-	 RES_PATCH_WASTELAND = 180, RES_CIRCLE = 166,
 	OIL_MISSION = 2, // the first mission with harbors and oil
 	SFX_EXPLOSION = 31, SFX_SINK = 51, SFX_TANKER = 78, SFX_SHIP_ANNOYED = 219, SFX_SHIP_READY = 225, SFX_SHIP_SELECTED = 227, SFX_SHIP_ORDER = 233,
 	NEUTRAL = 15,
@@ -231,7 +231,8 @@ enum { ACT_NONE, ACT_SINGLE, ACT_CAMPAIGN, ACT_REPLAY, ACT_EXIT, ACT_HUMAN, ACT_
 	ACT_ALLIES, ACT_ADDRESSEES, ACT_FRIENDS, ACT_FOES };
 enum { CONTROL_CHECK, CONTROL_RADIO, CONTROL_SLIDER };
 // cheats of the original game which stay active until they are typed again
-enum { CHEAT_GOD = 1, CHEAT_BUILD = 2, CHEAT_HATCHET = 4, CHEAT_SIGHT = 8, CHEAT_NEVER = 16, CHEAT_DISCO = 32, CHEAT_LEVELS = 64, CHEAT_MAGIC = 128 };
+enum { CHEAT_GOD = 1, CHEAT_BUILD = 2, CHEAT_HATCHET = 4, CHEAT_SIGHT = 8, CHEAT_NEVER = 16, CHEAT_DISCO = 32, CHEAT_MAGIC = 128 };
+enum { SECRET_LEVELS = 1, SECRET_SKIP = 2 }; // these two do not end with a mission: choose one, go to the next one without the screens in between
 
 enum { DIALOG_NONE, DIALOG_MENU, DIALOG_END, DIALOG_ASK, DIALOG_VICTORY, DIALOG_DEFEAT, DIALOG_SAVE, DIALOG_LOAD,
 	DIALOG_HELP, DIALOG_OPTIONS, DIALOG_SOUND, DIALOG_SPEED, DIALOG_PREFS, DIALOG_TIPS, DIALOG_OBJECTIVES, DIALOG_KEYS, DIALOG_ALLIES, DIALOG_ADDRESSEES };
@@ -564,6 +565,7 @@ static struct state_t {
 		bool mute;
 	} sound;
 	int mission; // of the campaign, starting with 0
+	int secrets; // cheats which last longer than a mission
 	int score; // of the finished missions
 	struct {
 		bool won, cheated, campaign;
@@ -1734,6 +1736,7 @@ enum { BLAST_FIRE = 19, BLAST_BIG = 23, BLAST_SIEGE = 21, BLAST_SMOKE = 25, BLAS
 static info_t RESEARCH[UPGRADES]; // only the icon, the time and the costs are used
 static uint32_t RESEARCH_BIT[UPGRADES]; // permission of a map
 
+// The pictures are those of the winter and only used by the shareware, see look_of().
 static info_t INFO[] = {
 	{ .type = 0, .sprite = 45, .icon = 2 }, // footman
 	{ .type = 1, .sprite = 46, .icon = 3 }, // grunt
@@ -1777,8 +1780,8 @@ static info_t INFO[] = {
 	{ .type = 11, .sprite = 58, .icon = 15 }, // death knight
 	{ .type = 12, .sprite = 51, .icon = 10 }, // paladin
 	{ .type = 13, .sprite = 52, .icon = 11 }, // ogre-mage
-	{ .type = 14, .sprite = 56, .icon = 12 }, // dwarven demolition squad
-	{ .type = 15, .sprite = 57, .icon = 13 }, // goblin sappers
+	{ .type = 14, .sprite = 33, .icon = 12 }, // dwarven demolition squad
+	{ .type = 15, .sprite = 34, .icon = 13 }, // goblin sappers
 	{ .type = 18, .sprite = 53, .icon = 6 }, // ranger
 	{ .type = 19, .sprite = 54, .icon = 7 }, // berserker
 	{ .type = 28, .sprite = 39, .icon = 20 }, // transport
@@ -1788,7 +1791,7 @@ static info_t INFO[] = {
 	{ .type = 38, .sprite = 43, .icon = 26 }, // submarine
 	{ .type = 39, .sprite = 44, .icon = 27 }, // giant turtle
 	{ .type = 40, .sprite = 38, .icon = 28 }, // flying machine
-	{ .type = 41, .sprite = 33, .icon = 29 }, // zeppelin
+	{ .type = 41, .sprite = 63, .icon = 29 }, // zeppelin
 	{ .type = 42, .sprite = 35, .icon = 30 }, // gryphon
 	{ .type = 43, .sprite = 36, .icon = 31 }, // dragon
 	{ .type = 56, .sprite = 70, .icon = 37 }, // daemon
@@ -1808,21 +1811,22 @@ static info_t INFO[] = {
 	{ .type = 81, .sprite = 161, .icon = 65 }, // temple of the damned
 	{ .type = 82, .sprite = 148, .icon = 46 }, // blacksmith
 	{ .type = 83, .sprite = 149, .icon = 47 },
-	{ .type = 88, .sprite = 158, .icon = 66 }, // keep
-	{ .type = 89, .sprite = 159, .icon = 67 }, // stronghold
-	{ .type = 90, .sprite = 128, .icon = 68 }, // castle
-	{ .type = 91, .sprite = 129, .icon = 69 }, // fortress
+	{ .type = 88, .sprite = 128, .icon = 66 }, // keep
+	{ .type = 89, .sprite = 129, .icon = 67 }, // stronghold
+	{ .type = 90, .sprite = 158, .icon = 68 }, // castle
+	{ .type = 91, .sprite = 159, .icon = 69 }, // fortress
 	{ .type = 96, .sprite = 169, .icon = 75 }, // guard towers
 	{ .type = 97, .sprite = 170, .icon = 77 },
 	{ .type = 98, .sprite = 171, .icon = 76 }, // cannon towers
 	{ .type = 99, .sprite = 172, .icon = 78 },
-	{ .type = 101, .sprite = 167, .icon = 80 }, // dark portal
-	{ .type = 102, .sprite = 181, .icon = 82 }, // runestone
-	{ .type = 103, .sprite = 164, .icon = 92 }, // walls while they are built, then they become a part of the map
-	{ .type = 104, .sprite = 165, .icon = 93 },
+	{ .type = 101, .sprite = 184, .icon = 80 }, // dark portal
+	{ .type = 102, .sprite = 186, .icon = 82 }, // runestone
+	{ .type = 103, .sprite = 273, .icon = 92 }, // walls while they are built, then they become a part of the map
+	{ .type = 104, .sprite = 273, .icon = 93 },
 	{ .type = 92, .sprite = 162, .icon = 74 }, // gold mine
 	{ .type = 93, .sprite = 118, .icon = 79 }, // oil patch
 	{ .type = 100, .sprite = 166, .icon = 81 }, // circle of power
+	{ .type = 106 }, { .type = 107 }, { .type = 108 }, { .type = 109 }, // ruins, only in the full version
 };
 
 static bool is_naval(const int type) { return (type >= UNIT_TANKER && type <= UNIT_BATTLESHIP + 1) || type == UNIT_SUBMARINE || type == UNIT_SUBMARINE + 1; }
@@ -2185,20 +2189,21 @@ static void set_anim(unit_t *u, const int anim) {
 	u->anim = (uint8_t)anim; u->pc = script_start(u->type, anim); u->sleep = 0;
 }
 
-// The buildings have an own look for every tileset. The table of the units names those of the winter, which is
-// the only one of the shareware.
-static int unit_sprite(const info_t *type) {
-	const int era = state.game.era;
-	if (type->type == UNIT_PATCH) return era == 2 ? RES_PATCH_WASTELAND : RES_PATCH;
-	if (type->type == UNIT_CIRCLE) return RES_CIRCLE;
-	if (type->type == UNIT_CRITTER) return era == 0 ? RES_SHEEP : era == 2 ? RES_PIG : type->sprite;
-	if (!ids->full || type->type < UNIT_FARM || era == 1) return type->sprite;
-	static const struct { uint8_t type; uint8_t sprite; } wasteland[] = { { 58, 173 }, { 59, 174 }, { 76, 175 }, { 77, 176 }, { 86, 177 }, { 87, 178 }, { UNIT_MINE, 179 } };
-	if (era == 2) for (int i = 0; i < (int)SDL_arraysize(wasteland); i++) if (wasteland[i].type == type->type) return wasteland[i].sprite;
-	if (type->type == UNIT_PORTAL || type->type == UNIT_RUNESTONE || is_wall(type->type)) return type->sprite;
-	const int back = type->type >= UNIT_GUARD_TOWER ? 89 : type->type == UNIT_MAGE_TOWER || type->type == UNIT_MAGE_TOWER + 1 ? 76 : type->type == UNIT_MINE ? 43 : 42;
-	return type->sprite - back; // forest
+// The unit data also has a table with the pictures: one row for everything which looks the same everywhere and one for
+// each tileset. Behind the units it goes on with the goods of the workers and the building sites.
+static int look_of(const int number) {
+	const blob_t d = res(ARC_MAIN, RES_UNIT_DATA);
+	enum { ROWS = 220, ROW = 127 * 2, NOTHING = 0xffff };
+	int id = (int)rd16(d, ROWS + (size_t)number * 2);
+	if (id == NOTHING) id = (int)rd16(d, ROWS + (size_t)(1 + state.game.era) * ROW + (size_t)number * 2);
+	return id == NOTHING ? 0 : (id & 0x7fff) - 1000; // the other bit marks pictures which are shared
 }
+
+// the shareware only has the winter
+static int unit_sprite(const info_t *type) { return ids->full ? look_of(type->type) : type->sprite; }
+
+// the first half of a construction, every type knows its building site
+static int site_sprite(const int type) { return look_of(LOOK_SITES + (int)rd16(res(ARC_MAIN, RES_UNIT_DATA), (size_t)type * 2)); }
 
 // new magicians have some mana, units which do not live forever start with all of it and lose it
 static void start_magic(unit_t *u) {
@@ -2396,10 +2401,22 @@ static void place_position(const int type, int *x, int *y) {
 	if (patch >= 0) { *x = state.game.unit[patch].x; *y = state.game.unit[patch].y; }
 }
 
+// the ruins of a building lie on the ground for a while, at the coast it is only rubble in the water
+static void leave_ruin(const unit_t *b) {
+	if (!ids->full) return;
+	const int i = add_unit(UNIT_RUIN + unit_info(b)->size - 1, b->owner, b->x, b->y);
+	if (i < 0) return;
+	unit_t *u = &state.game.unit[i];
+	occupy(i, false);
+	u->color = b->color; u->hp = 0; u->dying = 2;
+	u->pc = script_start(u->type, unit_info(b)->flags & FLAGS_AFLOAT ? 5 : 4);
+}
+
 // the oil patch shows up again when a platform is gone
 static void remove_building(const int i) {
 	const unit_t b = state.game.unit[i];
 	remove_unit(i);
+	leave_ruin(&b);
 	if (!is_platform(b.type) || b.value <= 0) return;
 	const int patch = add_unit(UNIT_PATCH, NEUTRAL, b.x, b.y);
 	if (patch >= 0) state.game.unit[patch].value = b.value;
@@ -2581,13 +2598,15 @@ static void finish_research(const int owner, const int id) {
 	}
 }
 
-// cancel the training or the construction of a building
+// Cancel the training, the research or the construction of a building. Only the latter does not return everything: three
+// quarters of the gold and the lumber, but no oil.
 static void cancel_building(const int i) {
 	unit_t *b = &state.game.unit[i];
 	if (b->train) { pay(b->owner, info(b->train - 1), -1); b->train = 0; return; }
 	if (b->research) { pay(b->owner, &RESEARCH[b->research - 1], -1); b->research = 0; return; }
 	if (!b->built) return;
-	pay(b->owner, unit_info(b), -1);
+	state.game.gold[b->owner] += unit_info(b)->gold * 3 / 4;
+	state.game.lumber[b->owner] += unit_info(b)->lumber * 3 / 4;
 	for (int k = 0; k < state.game.units; k++) {
 		unit_t *u = &state.game.unit[k];
 		if (u->used && u->hidden && u->order == ORDER_BUILD && u->target == i) { unhide(k, b); set_order(u, ORDER_STOP, 0, 0, -1); }
@@ -2605,7 +2624,8 @@ enum {
 	SFX_DOCK = 85, SFX_BURNING = 86, SFX_CRITTER = 286, SFX_SIEGE_MOVES = 292, // the animals follow each other by tileset, each has a normal and an angry sound
 	SFX_PLACE_ERROR = 2, SFX_PLACE = 3, SFX_CONSTRUCTION = 4,
 	SFX_WORK_DONE = 41, SFX_WORKER_DONE = 42, SFX_READY = 43, SFX_HELP = 45, SFX_DEATH = 49,
-	SFX_COLLAPSE = 52, SFX_CHOP = 56, SFX_SIEGE = 55, SFX_SWORD = 60, SFX_FIST = 63, SFX_FLAME_HIT = 64, SFX_SHOT = 65, SFX_ARROW = 66, SFX_ARROW_HIT = 67, SFX_FARM = 74, SFX_MINE = 76, SFX_AXE = 77,
+	SFX_COLLAPSE = 52, SFX_CHOP = 56, SFX_SIEGE = 55, SFX_SWORD = 60, SFX_FIST = 63, SFX_FLAME_HIT = 64, SFX_SHOT = 65, // cannons and fireballs
+	 SFX_ARROW = 66, SFX_ARROW_HIT = 67, SFX_FARM = 74, SFX_MINE = 76, SFX_AXE = 77,
 	SFX_SPELLS = 98, // followed by the spells in the order of their names in the data
 	SFX_WORKER_ATTACK = 81, SFX_LUMBER_MILL = 84,
 	SFX_CLICK = 432, SFX_ACT = 433, SFX_STATS = 435, // MAINDAT, the sound of an act for humans and orcs, a counting number and a new column
@@ -2779,12 +2799,12 @@ static void sound_hit(const unit_t *a) {
 	const int type = plain_type(a->type);
 	if (is_flyer(a->type) || a->type == UNIT_DAEMON) return; // only their hits are heard
 	if (is_siege(a->type)) play_sound(SFX_SIEGE);
-	else if (is_naval(a->type) || a->type == UNIT_CANNON_TOWER || a->type == UNIT_CANNON_TOWER + 1 || a->type == 51) play_sound(SFX_SHOT);
+	else if (is_naval(a->type) || a->type == UNIT_CANNON_TOWER || a->type == UNIT_CANNON_TOWER + 1 || a->type == UNIT_MAGE || a->type == 49 || a->type == 51) play_sound(SFX_SHOT); // Cho'gall and Gul'dan too
 	else if (type == UNIT_ARCHER || a->type == UNIT_GUARD_TOWER || a->type == UNIT_GUARD_TOWER + 1) play_sound(SFX_ARROW);
 	else if (type == UNIT_AXETHROWER) play_sound(SFX_AXE);
 	else if (is_worker(type)) play_sound(SFX_WORKER_ATTACK);
 	else if (type == UNIT_OGRE || a->type == UNIT_SKELETON) play_sound(SFX_FIST);
-	else if (a->type == UNIT_MAGE || a->type == UNIT_DEATH_KNIGHT) play_sound(SFX_SPELLS + (a->type == UNIT_MAGE ? 13 : 14)); // lightning and touch of darkness
+	else if (a->type == UNIT_DEATH_KNIGHT) play_sound(SFX_SPELLS + 14); // touch of darkness
 	else play_sound(SFX_SWORD + SDL_rand(3));
 }
 
@@ -3173,7 +3193,7 @@ static void animate(const int i) {
 			case 0x02: case 0x0e: u->pc += 3; break; // two operands which are not used
 			case 0x03: // jump, dying ends with a jump to the empty script
 				u->pc = (uint16_t)(a | c << 8);
-				if (u->dying && u->pc == script_start(u->type, ANIM_NOTHING) && !leave_corpse(u)) { remove_unit(i); return; }
+				if (u->dying && u->pc == script_start(is_building(u->type) ? UNIT_FOOTMAN : u->type, ANIM_NOTHING) && !leave_corpse(u)) { remove_unit(i); return; }
 				break;
 			case 0x04: u->pc += 2; u->frame = (uint8_t)a; break;
 			case 0x05: case 0x06: case 0x0d: // move, with a new frame too, ships have their own command
@@ -3734,7 +3754,7 @@ static void raise_dead(const int i, const int tx, const int ty) {
 	for (int k = 0, count = g->units; k < count && u->mana >= SPELL[SPELL_RAISE_DEAD].cost; k++) {
 		const unit_t c = g->unit[k];
 		const int dx = c.x - tx, dy = c.y - ty;
-		if (!c.used || c.dying != 2 || is_naval(c.type) || dx * dx + dy * dy > 36) continue;
+		if (!c.used || c.dying != 2 || is_naval(c.type) || is_building(c.type) || dx * dx + dy * dy > 36) continue;
 		int x = c.x, y = c.y;
 		if (!can_stand(UNIT_SKELETON, x, y) && !find_exit(&c, UNIT_SKELETON, &x, &y)) continue; // somebody stands there
 		remove_unit(k);
@@ -4189,7 +4209,7 @@ static void update_unit(const int i) {
 		if (m->value <= 0) {
 			const char *text = phrase(is_platform(m->type) ? PHRASE_OIL_EMPTY : PHRASE_MINE_EMPTY);
 			if (u->owner == g->player) message(text); // the others keep it to themselves
-			remove_unit(u->mine);
+			remove_building(u->mine); // it collapses
 		}
 		return;
 	}
@@ -5053,7 +5073,7 @@ static bool is_worth(const unit_t *u, const int spell, const int i) {
 	const auto g = &state.game;
 	const unit_t *t = &g->unit[i];
 	if (!t->used || t->hidden || is_inert(t->type) || is_unseen(t, u->owner)) return false;
-	if (spell == SPELL_RAISE_DEAD) return t->dying == 2 && !is_naval(t->type);
+	if (spell == SPELL_RAISE_DEAD) return t->dying == 2 && !is_naval(t->type) && !is_building(t->type);
 	if (t->dying || t->owner == NEUTRAL) return false;
 	const uint32_t flags = unit_info(t)->flags;
 	const bool foe = are_enemies(u, t), fights = t->order == ORDER_ATTACK, house = is_building(t->type);
@@ -5178,7 +5198,7 @@ static void follow_variables(const int owner) {
 	int hall = -1, houses = 0;
 	for (int i = 0; i < g->units; i++) {
 		unit_t *b = &g->unit[i];
-		if (!b->used || b->owner != owner || !is_building(b->type) || is_wall(b->type)) continue;
+		if (!b->used || b->dying || b->owner != owner || !is_building(b->type) || is_wall(b->type)) continue;
 		if (is_hall(b->type)) hall = i;
 		houses += !is_platform(b->type);
 		b->wait = b->train || b->research || b->built ? 0 : SDL_min(b->wait + TICK_RATE, 0xffff * AI_PACE);
@@ -5710,12 +5730,21 @@ static void open_briefing(const int race) {
 // the maps of both races follow each other in the order of the campaign
 static int mission_map(const int race) { return ids->map + state.mission * 2 + race; }
 
+static void open_dialog(int dialog);
+
+static void play_mission(const int race) {
+	start_map(mission_map(race), race);
+	set_screen(SCREEN_GAME);
+	if (ids->full && state.settings.tips) open_dialog(DIALOG_TIPS);
+}
+
 // the campaigns have four acts, the first screen of each one shows a map
 static int act_of(const int mission) { return mission < 4 ? 0 : mission < 7 ? 1 : mission < 11 ? 2 : 3; }
 
 static void open_mission(const int race) {
 	state.game.race = race;
 	if (!state.mission) state.score = 0;
+	if (state.secrets & SECRET_SKIP) { hush(); play_mission(race); return; }
 	if (ids->full && (!state.mission || act_of(state.mission) != act_of(state.mission - 1))) {
 		set_screen(SCREEN_ACT);
 		play_wave(0, ARC_MAIN, SFX_ACT + race);
@@ -5767,6 +5796,7 @@ static void start_custom(void);
 static void net_close(void);
 
 static void close_stats(void);
+static void open_ending(void);
 static void net_begin_match(void);
 static void ask_lobby(void);
 static bool can_save_game(void);
@@ -5824,10 +5854,7 @@ static void menu_action(const int action) {
 		case ACT_BACK: open_menu(state.ui.screen == SCREEN_CAMPAIGN ? SCREEN_SINGLE : SCREEN_MENU); break;
 		case ACT_PLAY: {
 			state.net.custom = false;
-			const int race = state.game.race;
-			start_map(mission_map(race), race);
-			set_screen(SCREEN_GAME);
-			if (ids->full && state.settings.tips) open_dialog(DIALOG_TIPS);
+			play_mission(state.game.race);
 			break;
 		}
 		case ACT_RESUME: state.game.dialog = DIALOG_NONE; state.ui.count = state.ui.controls = 0; state.ui.held = -1; break;
@@ -5867,10 +5894,7 @@ static void menu_action(const int action) {
 		case ACT_ASK_EXIT: ask(STR_ASK_EXIT); break;
 		case ACT_RESTART: {
 			if (state.net.custom) { start_custom(); break; }
-			const int race = state.game.race;
-			start_map(mission_map(race), race);
-			set_screen(SCREEN_GAME);
-			if (ids->full && state.settings.tips) open_dialog(DIALOG_TIPS);
+			play_mission(state.game.race);
 			break;
 		}
 		case ACT_SURRENDER: open_dialog(DIALOG_DEFEAT); break;
@@ -6084,12 +6108,12 @@ static void draw_unit(const int i) {
 	if (x < VIEW_X - 128 || y < VIEW_Y - 128 || x > VIEW_X + VIEW_W + 64 || y > VIEW_Y + VIEW_H + 64) return;
 	int sprite = unit_sprite(type), frame = 0;
 	bool flip = false;
-	if (u->built && is_wall(u->type)) { // there is only one picture
-	} else if (u->built) { // first a building site, then a half finished building, at the water only the latter
-		const bool water = is_shipyard(u->type) || is_refinery(u->type) || is_platform(u->type) || (u->type & ~1) == UNIT_FOUNDRY;
-		if (u->timer >= build_ticks(type) / 2) frame = 1;
-		else if (!water) sprite = ids->site;
-		else if (ids->full) sprite = is_platform(u->type) ? RES_SITE_PLATFORM : is_shipyard(u->type) ? RES_SITE_SHIPYARD : RES_SITE_WORKS;
+	if (u->dying && is_building(u->type)) {
+		frame = u->frame; // a ruin
+	} else if (u->built) { // two pictures of the building site, one for each quarter, then a half finished building
+		const int quarter = u->timer * 4 / build_ticks(type);
+		if (quarter < 2 && ids->full) { sprite = site_sprite(u->type); frame = quarter; }
+		else if (quarter < 2 && !is_shipyard(u->type) && !is_refinery(u->type) && !is_platform(u->type)) sprite = ids->site;
 		else frame = 1;
 	} else if (is_platform(u->type) && is_loading(i)) {
 		frame = 2; // a tanker lies inside
@@ -6141,8 +6165,9 @@ static void draw_units(void) {
 	auto g = &state.game;
 	static int order[UNITS_MAX];
 	int count = 0;
-	for (int i = 0; i < g->units; i++) { // the dead lie below everything else
-		if (!is_shown(&g->unit[i])) continue;
+	for (int i = 0; i < g->units; i++) if (g->unit[i].type == UNIT_PATCH && is_shown(&g->unit[i])) draw_unit(i);
+	for (int i = 0; i < g->units; i++) { // the dead lie below everything else but the oil
+		if (!is_shown(&g->unit[i]) || g->unit[i].type == UNIT_PATCH) continue;
 		if (g->unit[i].dying || g->unit[i].type == UNIT_CIRCLE) draw_unit(i);
 		else order[count++] = i;
 	}
@@ -7490,11 +7515,24 @@ static void set_allies(const int player, const int mask, const bool shared) {
 static const struct { const char *text; int flag; bool single; } CHEATS[] = {
 	{ "it is a good day to die", CHEAT_GOD, false }, { "make it so", CHEAT_BUILD, false }, { "hatchet", CHEAT_HATCHET, false }, { "on screen", CHEAT_SIGHT, false }, { "never a winner", CHEAT_NEVER, true },
 	{ "disco", CHEAT_DISCO, false }, { "every little thing she does", CHEAT_MAGIC, false }, { "glittering prizes", 0, false }, { "valdez", 0, false },
+	{ "deck me out", 0, false },
 };
 
 static int find_cheat(const char *text) {
 	for (int i = 0; i < (int)SDL_arraysize(CHEATS); i++) if (!SDL_strcasecmp(text, CHEATS[i].text) && !(CHEATS[i].single && state.net.active)) return i;
 	return -1;
+}
+
+// All weapons, shields and armor, and what the rangers or berserkers can learn. As in the original this neither includes
+// the paladins and ogre-magi nor replaces the archers which are there already.
+static void learn_upgrades(const int owner) {
+	auto g = &state.game;
+	const int side = side_of(owner) & 1;
+	for (int k = 0; k < (int)SDL_arraysize(RESEARCHES); k++) {
+		const research_t *r = &RESEARCHES[k];
+		if (r->house == UNIT_CHURCH || r->house == UNIT_MAGE_TOWER) continue;
+		for (int n = 0; n < r->steps; n++) g->researched[owner] |= 1ull << (r->id[side] + n);
+	}
 }
 
 // all computers of a match do this in the same turn, the cheat counts for everybody
@@ -7503,9 +7541,11 @@ static void apply_cheat(const int player, const int number) {
 	if (number >= (int)SDL_arraysize(CHEATS) || (state.net.active && (!state.net.cheats || CHEATS[number].single))) return;
 	const int flag = CHEATS[number].flag;
 	g->cheats ^= flag;
+	for (int i = 0; i < PLAYERS; i++) if (flag == CHEAT_MAGIC && (g->cheats & flag) && is_human(i)) g->spells[i] = UINT32_MAX; // and they know all spells
 	for (int i = 0; !flag && i < PLAYERS; i++) {
 		if (!is_human(i) && !g->computer[i].active) continue; // the computers get the first one too
-		if (!SDL_strcasecmp(CHEATS[number].text, "valdez")) { if (is_human(i)) g->oil[i] += 5000; }
+		if (!SDL_strcasecmp(CHEATS[number].text, "deck me out")) { if (is_human(i)) learn_upgrades(i); }
+		else if (!SDL_strcasecmp(CHEATS[number].text, "valdez")) { if (is_human(i)) g->oil[i] += 5000; }
 		else { g->gold[i] += 10000; g->lumber[i] += 5000; g->oil[i] += 5000; }
 	}
 	g->cheated = true;
@@ -7760,8 +7800,14 @@ static void enter_cheat(const char *text) {
 	if (number >= 0) { issue((action_t){ .kind = DO_CHEAT, .arg = (uint8_t)number }); return; }
 	if (state.net.active) return; // the others are for a single player only
 	// "tigerlily" allows to jump to any mission of the full version with "human 1" to "orc 14"
-	if (!SDL_strcasecmp(text, "tigerlily") && ids->full) g->cheats |= CHEAT_LEVELS;
-	else if ((g->cheats & CHEAT_LEVELS) && (!SDL_strncasecmp(text, "human ", 6) || !SDL_strncasecmp(text, "orc ", 4))) {
+	if (!SDL_strcasecmp(text, "tigerlily") && ids->full) state.secrets |= SECRET_LEVELS;
+	else if (!SDL_strcasecmp(text, "noglues") && ids->full) {
+		state.secrets ^= SECRET_SKIP;
+		g->cheated = true;
+		if (!(state.secrets & SECRET_SKIP)) { message(localized(STR_MESSAGES, 78, "Cheat disabled!")); return; }
+	}
+	else if (!SDL_strcasecmp(text, "there can be only one") && ids->full) { g->cheated = true; open_ending(); return; } // the end of the campaign
+	else if ((state.secrets & SECRET_LEVELS) && (!SDL_strncasecmp(text, "human ", 6) || !SDL_strncasecmp(text, "orc ", 4))) {
 		const int race = SDL_tolower((uint8_t)text[0]) == 'o', mission = SDL_atoi(text + (race ? 4 : 6));
 		if (mission < 1 || mission > MISSIONS) return;
 		state.mission = mission - 1;
@@ -10044,7 +10090,7 @@ static void open_stats(const bool won) {
 		for (int k = 0; k < STATS; k++) { p->value[k] = number[k][i]; s->most[k] = SDL_max(s->most[k], number[k][i]); }
 	}
 	if (state.net.active) net_close();
-	if (!ids->full) { close_stats(); return; } // the shareware has no pictures for it
+	if (!ids->full || (state.secrets & SECRET_SKIP)) { close_stats(); return; } // the shareware has no pictures for it
 	set_screen(SCREEN_STATS);
 	const int layout = REZ_LAYOUT_STATS + stats_kind(), button = find_record(layout, -2);
 	static char text[32];
