@@ -346,8 +346,8 @@ Entry 228 of `MAINDAT.WAR`. It starts with a table of `u16` offsets, indexed by 
 | `0x15` | wanted archers / axethrowers |
 | `0x16` | wanted ballistas / catapults |
 | `0x17` | wanted knights / ogres |
-| `0x18` - `0x1C` | wanted tankers, submarines, transports, battleships, destroyers *(assumed)* |
-| `0x1D`, `0x1E`, `0x20` | wanted mages, flying machines, gryphons / dragons *(assumed)* |
+| `0x18` - `0x1C` | wanted tankers, destroyers, transports, battleships, submarines |
+| `0x1D`, `0x1E`, `0x20` | wanted mages, flying machines, gryphons / dragons *(the last one assumed)* |
 | `0x22` | number of build list entries wanted |
 
 The build list is one byte per entry, ended by `0xFF`. Values below 128 are unit types (the script uses the even human type, the orc type is the next one), values from 128 on are research. Their meaning
@@ -608,6 +608,51 @@ Rules from `WAR2.EXE`:
   the square of the distance subtracted. A new target replaces the old one only if it has more points.
 - Units which fight on their own and all units of computers look again while they fight. An attack which a player has ordered goes on.
 - Guard towers shoot every 60 ticks, cannon towers every 150.
+
+## Reactions to an attack
+
+A unit remembers who has hit it, unless both are on the same side or it belongs to a human player and the attacker is a building.
+
+- **Help**: idle or patrolling soldiers of the same owner around the victim, which can also be a building, attack too. This
+  reaches 2 tiles for humans, 4 if the victim is a ship and 13 for computers. Units of a computer which are on their way to an
+  attack only help within 4 tiles. Workers, tankers, sappers, mages and towers do not come.
+- **Flight**: workers, tankers, sappers, mages and everybody who cannot hit the attacker run away: four tiles (flyers eight) in
+  the direction in which the attacker looks, and a random part of -2 to 5 tiles in both axes. The units of humans only do this if they
+  are idle, patrol, repair or chop wood, those of the computers only if they are idle.
+- Workers fight back when another worker hits them.
+- Idle mages only attack those who are not dangerous on their own.
+
+## Workers and towns of the computers
+
+A worker without a job, and after each delivery, chooses the first of these which is possible:
+
+1. A farm, if not more than 3 food are left. Farms which are being built already count.
+2. The next entry of the build list. Several workers build at the same time, but not two buildings of the same type.
+3. Repairs, see [Patrol, stand ground and repair](#patrol-stand-ground-and-repair).
+4. Lumber if fewer workers than wanted care for it, otherwise gold. With *w* workers the wanted number is
+
+| Condition, the first one counts | Lumberjacks |
+|---------------------------------|-------------|
+| gold < 500 and w < 5 | 0 |
+| lumber >= 2000 | 0 |
+| gold < 1000 and lumber >= 500 | 0 |
+| lumber < 500 and gold >= 1000 | (3w + 3) / 4 |
+| otherwise | w / 2 |
+
+The best gold mine has the smallest sum of its distance to the hall and half its distance to the worker. Computers look for
+trees within three quarters of the width of the map, other workers within 15 tiles around the last tree. Only one worker
+fits at a tree.
+
+Buildings are placed on a grid around the closest hall which leaves ways between them: 2 tiles for farms, 6 for the others, 1
+for halls (around a gold mine), shipyards, foundries and refineries. The engine also keeps farms apart from each other, checks
+the workers once per second and keeps the resources for builders who are on their way.
+
+Barracks and shipyards go through a list and train the first unit which fits, even if they have to wait for the resources:
+
+- Barracks: the first footman, knight and archer; with a chance of 1/4 an archer, 1/8 a catapult; then knights, footmen, the first
+  catapult, archers, catapults.
+- Shipyard: the first tanker, destroyer and transport; with a chance of 1/4 a destroyer, 1/8 each a battleship, submarine and transport; then
+  tankers, destroyers, battleships, transports, submarines.
 
 ## Missiles
 
@@ -882,6 +927,11 @@ The rules come from `WAR2.EXE`, the texts and positions from the layouts 59 to 6
   (picture 28), the button is in table 56. After the last words of a campaign they follow on the same picture.
 - Lines of moving texts are 17 pixels of the font and a gap apart: 12 pixels for briefings and last words, 8 for the credits. A
   tab goes to the next multiple of twice the width of the font (its byte 6).
+
+## First view
+
+A map starts with the view on the start position (unit 94 or 95) of the player. Without one the original takes the hall
+or else any unit.
 
 ## End of a scenario
 

@@ -69,6 +69,10 @@ enum {
 	SONG_BRIEFING = 15, // humans, the one of the orcs follows
 
 	TILE = 32, // size of a map tile in pixels
+	HELP_RANGE = 2, HELP_RANGE_SHIP = 4, HELP_RANGE_COMPUTER = 13, HELP_RANGE_PLAN = 4, // tiles around a unit from where others help it
+	TREE_RANGE = 15, // tiles around a felled tree where the next one is searched
+	FARM_RESERVE = 3, // a computer player builds the next farm when only this much food is left
+	FARM_STEP = 2, HOUSE_STEP = 6, // grid for the buildings of a computer player
 	HARBOR = 7, // the ships of a computer player wait outside of this distance to its shipyards
 	BUILDER_STEPS = 400, // the builder of a computer player gives up after this way
 	MAP_MAX = 128, // maximum width and height of a map
@@ -245,7 +249,7 @@ enum {
 	AI_ATTACK = 0x09, AI_ATTACK_SEA = 0x0a, AI_ATTACK_AIR = 0x0b, // set to send these units to an attack
 	AI_SOLDIERS = 0x0d, AI_SOLDIERS_ON = 0x0e, AI_SHIPS = 0x0f, AI_SHIPS_ON = 0x10, AI_FLYERS = 0x11, AI_FLYERS_ON = 0x12,
 	AI_WORKERS = 0x13, AI_FOOTMEN = 0x14, AI_ARCHERS = 0x15, AI_CATAPULTS = 0x16, AI_KNIGHTS = 0x17, AI_TANKERS = 0x18, // wanted numbers of units
-	AI_SUBMARINES = 0x19, AI_TRANSPORTS = 0x1a, AI_BATTLESHIPS = 0x1b, AI_DESTROYERS = 0x1c, AI_MAGES = 0x1d, AI_MACHINES = 0x1e, AI_GRYPHONS = 0x20,
+	AI_DESTROYERS = 0x19, AI_TRANSPORTS = 0x1a, AI_BATTLESHIPS = 0x1b, AI_SUBMARINES = 0x1c, AI_MAGES = 0x1d, AI_MACHINES = 0x1e, AI_GRYPHONS = 0x20,
 	AI_BUILDS = 0x22, // number of entries of the build list which are wanted
 	AI_VARS = 0x23,
 	AI_TYPES = 32, AI_PACE = 4, // number of scripts, ticks for each count of an idle building
@@ -1731,7 +1735,7 @@ typedef struct info_t {
 	int decay; // ticks between two losses of a unit which does not live forever
 } info_t;
 
-enum { FLAG_AIR = 1 << 1, FLAG_SUBMERGED = 1 << 6, FLAG_DETECTOR = 1 << 7, FLAG_WORKER = 1 << 8, FLAG_COASTAL = 1 << 10, FLAG_GROUND = 1 << 14, FLAG_UNDEAD = 1 << 15, FLAG_MAGIC = 1 << 17, FLAG_FIGHTER = 1 << 19, FLAG_ORGANIC = 1 << 27 };
+enum { FLAG_AIR = 1 << 1, FLAG_SUBMERGED = 1 << 6, FLAG_DETECTOR = 1 << 7, FLAG_WORKER = 1 << 8, FLAG_TANKER = 1 << 9, FLAG_COASTAL = 1 << 10, FLAG_GROUND = 1 << 14, FLAG_UNDEAD = 1 << 15, FLAG_MAGIC = 1 << 17, FLAG_FIGHTER = 1 << 19, FLAG_SAPPER = 1 << 25, FLAG_CASTER = 1 << 26, FLAG_ORGANIC = 1 << 27 };
 
 enum { FLAGS_AFLOAT = 1 << 3 | 1 << 11 | 1 << 16 }; // ships, platforms and the buildings at the coast
 
@@ -2975,15 +2979,31 @@ static int find_depot(const unit_t *u, const int goods) {
 	return best;
 }
 
-// search the next tree which can be reached
-static bool find_tree(const unit_t *u, int *x, int *y) {
-	for (int r = 1; r < 10; r++) {
-		for (int v = *y - r; v <= *y + r; v++) for (int w = *x - r; w <= *x + r; w++) {
-			if (!is_tree(w, v)) continue;
-			for (int d = 0; d < 8; d++) {
-				const int nx = w + DIR_X[d], ny = v + DIR_Y[d];
-				if (is_free(nx, ny) || (nx == u->x && ny == u->y)) { *x = w; *y = v; return true; }
-			}
+static bool reached[MAP_MAX * MAP_MAX];
+static void explore(const unit_t *u);
+
+// only one worker fits at a tree, it belongs to the first one who chops
+static bool is_chopping(const unit_t *u) { return u->used && !u->dying && !u->hidden && u->order == ORDER_HARVEST && u->target < 0 && u->timer > 0; }
+
+static bool is_taken(const unit_t *me, const int x, const int y) {
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u != me && u->tx == x && u->ty == y && is_chopping(u)) return true;
+	}
+	return false;
+}
+
+// search the closest free tree around a tile which the worker can reach
+static bool find_tree(const unit_t *u, const int range, int *x, int *y) {
+	const int cx = *x, cy = *y;
+	explore(u);
+	for (int r = 1; r <= range; r++) for (int v = cy - r; v <= cy + r; v++) for (int w = cx - r; w <= cx + r; w += v == cy - r || v == cy + r ? 1 : 2 * r) {
+		if (!is_tree(w, v) || is_taken(u, w, v)) continue;
+		for (int d = 0; d < 8; d++) {
+			const int nx = w + DIR_X[d], ny = v + DIR_Y[d];
+			if (!on_map(nx, ny) || !reached[ny * state.game.width + nx] || (!is_free(nx, ny) && (nx != u->x || ny != u->y))) continue;
+			*x = w; *y = v;
+			return true;
 		}
 	}
 	return false;
@@ -3013,6 +3033,7 @@ static void kill(const int i, const int killer) {
 }
 
 static void set_order(unit_t *u, int order, int x, int y, int target);
+static void gather(int i);
 
 // computers send the closest flyer or submarine to look for a submerged attacker
 static void search_attacker(const int i) {
@@ -3027,6 +3048,52 @@ static void search_attacker(const int i) {
 	if (best >= 0) set_order(&g->unit[best], ORDER_MOVE, g->unit[i].x, g->unit[i].y, -1);
 }
 
+// these do not start a fight with soldiers, they run away
+static bool is_timid(const unit_t *u) { return unit_info(u)->flags & (FLAG_WORKER | FLAG_TANKER | FLAG_SAPPER | FLAG_CASTER); }
+
+// idle soldiers around a unit or building which is attacked help it
+static void call_help(const int i, const int source) {
+	auto g = &state.game;
+	const unit_t *t = &g->unit[i], *a = &g->unit[source];
+	const bool human = is_human(t->owner);
+	const int size = unit_info(t)->size, range = !human ? HELP_RANGE_COMPUTER : is_naval(t->type) ? HELP_RANGE_SHIP : HELP_RANGE;
+	if (is_unseen(a, t->owner)) return;
+	for (int k = 0; k < g->units; k++) {
+		unit_t *u = &g->unit[k];
+		if (k == i || !u->used || u->dying || u->hidden || u->invisible || u->owner != t->owner || (u->order != ORDER_STOP && u->order != ORDER_PATROL)) continue;
+		if (u->x < t->x - range || u->x >= t->x + size + range || u->y < t->y - range || u->y >= t->y + size + range) continue;
+		if (is_building(u->type) || is_timid(u) || !(unit_info(u)->flags & FLAG_FIGHTER) || !can_attack(u, a)) continue;
+		if (!human && g->plan[k].plan == PLAN_ATTACK && unit_distance(u, t->x, t->y, size) > HELP_RANGE_PLAN) continue; // it has a goal
+		set_order(u, ORDER_ATTACK, u->x, u->y, source); u->eager = true;
+	}
+}
+
+// run some tiles away in the direction of the blow
+static void flee(unit_t *u, const unit_t *from) {
+	const int step = is_flyer(u->type) ? 8 : 4;
+	int x = u->x + DIR_X[from->dir % 8] * step + sim_rand(8) - 2, y = u->y + DIR_Y[from->dir % 8] * step + sim_rand(8) - 2;
+	x = SDL_clamp(x, 0, state.game.width - 1); y = SDL_clamp(y, 0, state.game.height - 1);
+	if (on_grid(u->type)) { x &= ~1; y &= ~1; }
+	set_order(u, ORDER_MOVE, x, y, -1);
+}
+
+// a unit has been hit by an enemy
+static void react(const int i, const int source) {
+	unit_t *t = &state.game.unit[i];
+	const unit_t *a = &state.game.unit[source];
+	const bool human = is_human(t->owner), idle = t->order == ORDER_STOP || t->order == ORDER_PATROL;
+	if (!a->used || a->dying || a->hidden || !are_enemies(t, a)) return;
+	if (human && is_building(a->type)) return; // it is up to the player to deal with towers
+	call_help(i, source);
+	if (is_building(t->type) || t->hidden || t->hp <= 0) return;
+	const bool working = is_worker(t->type) && (t->order == ORDER_REPAIR || t->order == ORDER_HARVEST || t->order == ORDER_RETURN);
+	if (is_worker(t->type) && is_worker(a->type)) { // among equals
+		if (idle || working) set_order(t, ORDER_ATTACK, t->x, t->y, source);
+	} else if (is_timid(t) || !can_attack(t, a)) {
+		if (human ? idle || t->order == ORDER_REPAIR || (is_worker(t->type) && t->order == ORDER_HARVEST && t->target < 0) : t->order == ORDER_STOP) flee(t, a);
+	} else if (idle) { set_order(t, ORDER_ATTACK, t->x, t->y, source); t->eager = true; }
+}
+
 // units of the humans who cheat cannot be hurt and kill with one hit
 static bool is_godlike(const int owner) { return (state.game.cheats & CHEAT_GOD) && is_human(owner); }
 
@@ -3039,8 +3106,7 @@ static void hurt(const unit_t *a, const int source, const int i, int hit) {
 	if (a->owner != t->owner) sound_help(a, t);
 	if (a->owner != t->owner && (unit_info(a)->flags & FLAG_SUBMERGED) && !is_human(t->owner) && t->owner != NEUTRAL) search_attacker(i);
 	t->hp -= hit;
-	// idle soldiers fight back
-	if (!is_building(t->type) && !is_worker(t->type) && (t->order == ORDER_STOP || t->order == ORDER_PATROL) && source >= 0 && can_attack(t, &state.game.unit[source])) { set_order(t, ORDER_ATTACK, t->x, t->y, source); t->eager = true; }
+	if (source >= 0) react(i, source);
 	if (t->hp <= 0) kill(i, a->owner);
 }
 
@@ -3947,15 +4013,15 @@ static void update_harvest(const int i) {
 		return;
 	}
 	if (is_tanker(u->type)) { set_order(u, ORDER_STOP, 0, 0, -1); return; } // its platform is gone
-	if (!is_tree(u->tx, u->ty)) {
+	if (!is_tree(u->tx, u->ty) || (!u->timer && unit_distance(u, u->tx, u->ty, 1) <= 1 && is_taken(u, u->tx, u->ty))) {
 		int x = u->tx, y = u->ty;
-		if (!find_tree(u, &x, &y)) { set_order(u, ORDER_STOP, 0, 0, -1); return; }
+		if (!find_tree(u, TREE_RANGE, &x, &y)) { set_order(u, ORDER_STOP, 0, 0, -1); return; }
 		u->tx = (int16_t)x; u->ty = (int16_t)y; u->timer = 0;
 	}
 	if (unit_distance(u, u->tx, u->ty, 1) > 1) {
 		if (!walk(i, u->tx, u->ty, 1, 1) && ++u->wait > 3) {
 			int x = u->x, y = u->y;
-			if (find_tree(u, &x, &y)) { u->tx = (int16_t)x; u->ty = (int16_t)y; u->wait = 0; }
+			if (find_tree(u, TREE_RANGE, &x, &y)) { u->tx = (int16_t)x; u->ty = (int16_t)y; u->wait = 0; }
 		}
 		return;
 	}
@@ -4001,12 +4067,15 @@ static void update_return(const int i) {
 	u->order = ORDER_DEPOT; u->target = (int16_t)b; u->timer = 0; u->wait = 0;
 }
 
-// attack an enemy who comes close, invisible units do not give themselves away
+// Attack an enemy who comes close, invisible units do not give themselves away. Mages who wait only dare to attack those
+// who are not dangerous, sappers and the like stay where they are.
 static bool watch(unit_t *u) {
 	const info_t *type = unit_info(u);
 	const int e = u->invisible ? -1 : find_enemy(u, is_human(u->owner) ? type->react_human : type->react_computer, -1);
-	if (e >= 0) { set_order(u, ORDER_ATTACK, u->x, u->y, e); u->eager = true; }
-	return e >= 0;
+	if (e < 0) return false;
+	if (u->order == ORDER_STOP && is_timid(u) && (!(type->flags & FLAG_CASTER) || (!is_timid(&state.game.unit[e]) && (unit_info(&state.game.unit[e])->flags & FLAG_FIGHTER)))) return false;
+	set_order(u, ORDER_ATTACK, u->x, u->y, e); u->eager = true;
+	return true;
 }
 
 // workers repair damaged buildings and transports
@@ -4229,6 +4298,7 @@ static void update_unit(const int i) {
 			if (++u->timer < INSIDE_TICKS) return;
 			unhide(i, u->target >= 0 ? &g->unit[u->target] : u);
 			u->order = ORDER_HARVEST; u->target = u->mine; u->timer = 0;
+			if (is_worker(u->type) && g->computer[u->owner].active) gather(i); // the computers decide again what they need
 			return;
 		}
 		if (u->order != ORDER_HARVEST) return; // builders wait for their building
@@ -4340,7 +4410,6 @@ static void run_script(const int owner) {
 }
 
 // The tiles which a worker or tanker can reach. Buildings and units which stand around are in the way, the others will move on.
-static bool reached[MAP_MAX * MAP_MAX];
 static bool is_passable(const bool naval, const int x, const int y) {
 	if (!(naval ? is_water(x, y) : is_ground(x, y))) return false;
 	const int o = state.game.occupied[y * state.game.width + x];
@@ -4381,7 +4450,10 @@ static bool good_site(const int type, const int x, const int y, const int worker
 	return access;
 }
 
-// Send a worker to the closest free place for a building. Halls are built next to a gold mine which has none.
+static int find_hall(int owner, const unit_t *u);
+
+// Send a worker to a free place for a building. The computers place their buildings on a grid around the hall, so there
+// are always ways between them. A new hall is built close to a gold mine which has none and a shipyard at the next coast.
 // Without a place the result is false.
 static bool build_somewhere(const int worker, const int type) {
 	auto g = &state.game;
@@ -4398,8 +4470,12 @@ static bool build_somewhere(const int worker, const int type) {
 			if (!taken && d < best) { best = d; cx = m->x; cy = m->y; }
 		}
 	}
-	const int far = is_shore(type) ? 64 : 24;
-	for (int r = 2; r < far; r++) for (int y = cy - r; y <= cy + r; y++) for (int x = cx - r; x <= cx + r; x++) {
+	else {
+		const int hall = find_hall(u->owner, u);
+		if (hall >= 0) { cx = g->unit[hall].x; cy = g->unit[hall].y; }
+	}
+	const int step = type == UNIT_FARM || type == UNIT_FARM + 1 ? FARM_STEP : is_hall(type) || is_shore(type) ? 1 : HOUSE_STEP;
+	for (int r = step; r < SDL_max(g->width, g->height); r += step) for (int y = cy - r; y <= cy + r; y += step) for (int x = cx - r; x <= cx + r; x += step) {
 		if (SDL_max(abs(x - cx), abs(y - cy)) != r || !good_site(type, x, y, worker)) continue;
 		u->build = (uint8_t)type;
 		set_order(u, ORDER_BUILD, x, y, -1);
@@ -4483,24 +4559,39 @@ static bool advance(const int owner, const int entry, const int step) {
 	return true;
 }
 
-// the next missing entry of the build list
+// has a player enough for something and for all buildings whose builders are still on their way
+static bool can_spare(const int owner, const info_t *what) {
+	auto g = &state.game;
+	int gold = what->gold, lumber = what->lumber, oil = what->oil;
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->dying || u->hidden || u->owner != owner || u->order != ORDER_BUILD) continue;
+		const info_t *type = info(u->build);
+		gold += type->gold; lumber += type->lumber; oil += type->oil;
+	}
+	return g->gold[owner] >= gold && g->lumber[owner] >= lumber && g->oil[owner] >= oil;
+}
+
+// the next missing entry of the build list, several workers can build at the same time but each something else
 static void build_next(const int owner) {
 	auto g = &state.game;
 	const computer_t *c = &g->computer[owner];
 	const blob_t b = res(ARC_MAIN, ids->ai);
 	int worker = -1;
-	bool building = false;
+	uint8_t pending[UNIT_TYPES] = {}; // building sites and builders on their way to one
 	for (int i = 0; i < g->units; i++) {
 		const unit_t *u = &g->unit[i];
-		if (!u->used || u->owner != owner || u->dying || !is_worker(u->type)) continue;
-		building |= u->order == ORDER_BUILD; // one building at a time
-		if (!u->hidden) worker = i;
+		if (!u->used || u->owner != owner || u->dying) continue;
+		if (u->built) pending[u->type]++;
+		if (!is_worker(u->type) || u->hidden) continue;
+		if (u->order == ORDER_BUILD) pending[u->build]++;
+		else if (u->order != ORDER_REPAIR && !u->carry) worker = i;
 	}
-	if (building) worker = -1;
-	// farms are not part of the list, they are built when food is needed
-	if (count_houses(owner, UNIT_HALL, c->side) && food_used(owner) >= food_supply(owner)) {
-		if (worker >= 0 && can_pay(owner, info(UNIT_FARM + c->side))) build_somewhere(worker, UNIT_FARM + c->side);
-		return;
+	// farms are not part of the list, they are built before the food runs out
+	const int farm = UNIT_FARM + c->side;
+	if (worker >= 0 && count_houses(owner, UNIT_HALL, c->side) && pending[farm] * 4 + food_supply(owner) <= food_used(owner) + FARM_RESERVE) {
+		if (can_spare(owner, info(farm)) && build_somewhere(worker, farm)) return;
+		if (food_used(owner) >= food_supply(owner) && !pending[farm]) return; // save the resources
 	}
 	uint8_t wanted[256] = {};
 	for (int k = 0; k < c->var[AI_BUILDS]; k++) {
@@ -4513,42 +4604,96 @@ static void build_next(const int owner) {
 		}
 		const int type = (entry & ~1) + c->side; // the list is the same for both sides
 		const info_t *what = info(type);
-		if (++wanted[entry] <= count_houses(owner, entry & ~1, c->side) || !what || !is_building(type) || is_inert(type) || !can_save(owner, what) || !has_needed(owner, type)) continue;
-		if (worker < 0 || !can_pay(owner, what)) return; // save the resources
+		if (++wanted[entry] <= count_houses(owner, entry & ~1, c->side) || !what || !is_building(type) || is_inert(type) || pending[type] || !can_save(owner, what) || !has_needed(owner, type)) continue;
+		if (worker < 0 || !can_spare(owner, what)) return; // save the resources
 		if (build_somewhere(worker, type)) return;
 	}
 }
 
-// let an idle worker gather gold or wood
+// does a worker of a computer care for lumber
+static bool is_lumberjack(const unit_t *u) {
+	if (u->carry) return u->carry == CARRY_LUMBER;
+	return u->mine < 0 && (u->order == ORDER_HARVEST || u->order == ORDER_RETURN || u->order == ORDER_DEPOT);
+}
+
+// the number of workers who should chop wood, small towns take care of the gold first
+static int wanted_lumberjacks(const int owner, const int workers) {
+	const int gold = state.game.gold[owner], lumber = state.game.lumber[owner];
+	if ((gold < 500 && workers < 5) || lumber >= 2000 || (gold < 1000 && lumber >= 500)) return 0;
+	return lumber < 500 && gold >= 1000 ? (workers * 3 + 3) / 4 : workers / 2;
+}
+
+static int land_at(int x, int y);
+
+// the gold mine with the shortest way to the hall, the one of the worker counts half
+static bool gather_gold(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	const int hall = find_depot(u, CARRY_GOLD);
+	if (hall < 0) return false;
+	int best = -1;
+	for (int k = 0, near = INT32_MAX; k < g->units; k++) {
+		const unit_t *m = &g->unit[k];
+		if (!m->used || m->type != UNIT_MINE || m->value <= 0 || land_at(m->x, m->y) != land_at(u->x, u->y)) continue;
+		const int d = square_distance(m->x, m->y, 3, g->unit[hall].x, g->unit[hall].y, unit_info(&g->unit[hall])->size) + unit_distance(u, m->x, m->y, 3) / 2;
+		if (d < near) { near = d; best = k; }
+	}
+	if (best < 0) return false;
+	set_order(u, ORDER_HARVEST, g->unit[best].x, g->unit[best].y, best);
+	u->mine = (int16_t)best;
+	return true;
+}
+
+static bool gather_lumber(const int i) {
+	unit_t *u = &state.game.unit[i];
+	int x = u->x, y = u->y;
+	if (!find_tree(u, state.game.width * 3 / 4, &x, &y)) return false;
+	set_order(u, ORDER_HARVEST, x, y, -1);
+	u->mine = -1;
+	return true;
+}
+
+// a worker of a computer without a job gets what is needed most
 static void gather(const int i) {
 	auto g = &state.game;
 	unit_t *u = &g->unit[i];
-	if (i % 2 == 0) for (int k = 0; k < g->units; k++) {
-		const unit_t *m = &g->unit[k];
-		if (!m->used || m->type != UNIT_MINE || unit_distance(u, m->x, m->y, 3) > 16) continue;
-		u->mine = (int16_t)k;
-		set_order(u, ORDER_HARVEST, m->x, m->y, k);
-		return;
+	if (u->carry) { u->order = ORDER_RETURN; u->target = -1; u->timer = 0; return; }
+	int workers = 0, jacks = 0;
+	for (int k = 0; k < g->units; k++) {
+		const unit_t *w = &g->unit[k];
+		if (!w->used || w->dying || w->owner != u->owner || !is_worker(w->type)) continue;
+		workers++;
+		jacks += k != i && is_lumberjack(w);
 	}
-	int x = u->x, y = u->y;
-	if (find_tree(u, &x, &y)) { u->mine = -1; set_order(u, ORDER_HARVEST, x, y, -1); }
+	if (jacks < wanted_lumberjacks(u->owner, workers) && gather_lumber(i)) return;
+	if (!gather_gold(i) && !gather_lumber(i)) set_order(u, ORDER_STOP, 0, 0, -1);
 }
 
-// the wanted number of each unit and where it is trained
-static const struct { uint8_t var, type, house; } TRAINING[] = {
-	{ AI_FOOTMEN, UNIT_FOOTMAN, UNIT_BARRACKS }, { AI_ARCHERS, UNIT_ARCHER, UNIT_BARRACKS }, { AI_CATAPULTS, UNIT_BALLISTA, UNIT_BARRACKS }, { AI_KNIGHTS, UNIT_KNIGHT, UNIT_BARRACKS }, { AI_MAGES, UNIT_MAGE, UNIT_MAGE_TOWER },
-	{ AI_TANKERS, UNIT_TANKER, UNIT_SHIPYARD }, { AI_DESTROYERS, UNIT_DESTROYER, UNIT_SHIPYARD }, { AI_TRANSPORTS, UNIT_TRANSPORT, UNIT_SHIPYARD },
-	{ AI_BATTLESHIPS, UNIT_BATTLESHIP, UNIT_SHIPYARD }, { AI_SUBMARINES, UNIT_SUBMARINE, UNIT_SHIPYARD }, { AI_MACHINES, UNIT_MACHINE, UNIT_INVENTOR }, { AI_GRYPHONS, UNIT_GRYPHON, UNIT_AVIARY },
+// How a building of a computer chooses what to train: the first step which fits counts, even if the player has to wait
+// for the resources. chance is a mask for a random number, with it a step is only taken from time to time.
+enum { TRAIN_MORE, TRAIN_FIRST }; // up to the wanted number or only if there is none yet
+static const struct { uint8_t house, var, type, mode, chance; } TRAINING[] = {
+	{ UNIT_BARRACKS, AI_FOOTMEN, UNIT_FOOTMAN, TRAIN_FIRST, 0 }, { UNIT_BARRACKS, AI_KNIGHTS, UNIT_KNIGHT, TRAIN_FIRST, 0 }, { UNIT_BARRACKS, AI_ARCHERS, UNIT_ARCHER, TRAIN_FIRST, 0 },
+	{ UNIT_BARRACKS, AI_ARCHERS, UNIT_ARCHER, TRAIN_MORE, 3 }, { UNIT_BARRACKS, AI_CATAPULTS, UNIT_BALLISTA, TRAIN_MORE, 7 }, { UNIT_BARRACKS, AI_KNIGHTS, UNIT_KNIGHT, TRAIN_MORE, 0 },
+	{ UNIT_BARRACKS, AI_FOOTMEN, UNIT_FOOTMAN, TRAIN_MORE, 0 }, { UNIT_BARRACKS, AI_CATAPULTS, UNIT_BALLISTA, TRAIN_FIRST, 0 }, { UNIT_BARRACKS, AI_ARCHERS, UNIT_ARCHER, TRAIN_MORE, 0 },
+	{ UNIT_BARRACKS, AI_CATAPULTS, UNIT_BALLISTA, TRAIN_MORE, 0 },
+	{ UNIT_SHIPYARD, AI_TANKERS, UNIT_TANKER, TRAIN_FIRST, 0 }, { UNIT_SHIPYARD, AI_DESTROYERS, UNIT_DESTROYER, TRAIN_FIRST, 0 }, { UNIT_SHIPYARD, AI_TRANSPORTS, UNIT_TRANSPORT, TRAIN_FIRST, 0 },
+	{ UNIT_SHIPYARD, AI_DESTROYERS, UNIT_DESTROYER, TRAIN_MORE, 3 }, { UNIT_SHIPYARD, AI_BATTLESHIPS, UNIT_BATTLESHIP, TRAIN_MORE, 7 }, { UNIT_SHIPYARD, AI_SUBMARINES, UNIT_SUBMARINE, TRAIN_MORE, 7 },
+	{ UNIT_SHIPYARD, AI_TRANSPORTS, UNIT_TRANSPORT, TRAIN_MORE, 7 }, { UNIT_SHIPYARD, AI_TANKERS, UNIT_TANKER, TRAIN_MORE, 0 }, { UNIT_SHIPYARD, AI_DESTROYERS, UNIT_DESTROYER, TRAIN_MORE, 0 },
+	{ UNIT_SHIPYARD, AI_BATTLESHIPS, UNIT_BATTLESHIP, TRAIN_MORE, 0 }, { UNIT_SHIPYARD, AI_TRANSPORTS, UNIT_TRANSPORT, TRAIN_MORE, 0 }, { UNIT_SHIPYARD, AI_SUBMARINES, UNIT_SUBMARINE, TRAIN_MORE, 0 },
+	{ UNIT_MAGE_TOWER, AI_MAGES, UNIT_MAGE, TRAIN_MORE, 0 }, { UNIT_INVENTOR, AI_MACHINES, UNIT_MACHINE, TRAIN_MORE, 0 }, { UNIT_AVIARY, AI_GRYPHONS, UNIT_GRYPHON, TRAIN_MORE, 0 },
 };
 
 static void train_wanted(const int owner, const int house) {
 	const computer_t *c = &state.game.computer[owner];
 	for (int k = 0; k < (int)SDL_arraysize(TRAINING); k++) {
-		const int type = TRAINING[k].type + c->side, better = promoted(owner, type);
-		if (TRAINING[k].house != (state.game.unit[house].type & ~1) || !c->var[TRAINING[k].var]) continue;
-		if (!has_needed(owner, type)) continue;
-		if (count_units(owner, type) + (better != type ? count_units(owner, better) : 0) >= c->var[TRAINING[k].var]) continue;
-		if (!can_pay(owner, info(better))) continue;
+		const auto t = &TRAINING[k];
+		if (t->house != (state.game.unit[house].type & ~1) || !c->var[t->var]) continue;
+		const int type = t->type + c->side, better = promoted(owner, type);
+		const int n = count_units(owner, type) + (better != type ? count_units(owner, better) : 0);
+		if (n >= (t->mode == TRAIN_FIRST ? 1 : c->var[t->var])) continue;
+		if (t->chance && sim_rand(t->chance + 1) != 1) continue;
+		if (!has_needed(owner, type) || !can_save(owner, info(better))) continue;
 		train_unit(house, type);
 		return;
 	}
@@ -5685,6 +5830,17 @@ static const uint32_t CAMPAIGN_SPELLS[28] = { // with the paladins and ogre-mage
 };
 
 // load a map of the campaign, the race selects the human player and the look of the screen
+// the start position of a player, the last one counts
+static void find_start(const blob_t units, const int owner, int *x, int *y) {
+	for (size_t p = 0; p + 8 <= units.size; p += 8) {
+		const int type = (int)rd8(units, p + 4);
+		if ((type != UNIT_START && type != UNIT_START + 1) || (int)rd8(units, p + 5) != owner) continue;
+		*x = (int)rd16(units, p); *y = (int)rd16(units, p + 2);
+	}
+}
+
+static void look_at(const int x, const int y) { move_camera(x * TILE + TILE / 2 - VIEW_W / 2, y * TILE + TILE / 2 - VIEW_H / 2); }
+
 static void start_map(const int id, const int race) {
 	const blob_t f = res(ARC_MAIN, id);
 	const blob_t units = pud_chunk(f, "UNIT"), owners = pud_chunk(f, "OWNR");
@@ -5724,12 +5880,16 @@ static void start_map(const int id, const int race) {
 		if (i >= 0 && (type == UNIT_MINE || type == UNIT_PATCH || is_platform(type))) g->unit[i].value = (int)rd16(units, p + 6) * 2500;
 		if (i >= 0) g->unit[i].escort = g->rescue[owner];
 	}
+	// the view starts at the start position of the map, without one at the hall or else at the first unit
+	int first = -1, x = -1, y = -1;
 	for (int i = 0; i < g->units; i++) {
-		if (g->unit[i].owner != g->player) continue;
+		if (!g->unit[i].used || g->unit[i].owner != g->player) continue;
 		g->army = true;
-		move_camera(g->unit[i].x * TILE - VIEW_W / 2, g->unit[i].y * TILE - VIEW_H / 2);
-		break;
+		if (first < 0 || (is_hall(g->unit[i].type) && !is_hall(g->unit[first].type))) first = i;
 	}
+	if (first >= 0) { x = g->unit[first].x; y = g->unit[first].y; }
+	find_start(units, g->player, &x, &y);
+	if (x >= 0) look_at(x, y);
 	reset_marks();
 	update_sight();
 }
@@ -5747,10 +5907,9 @@ static void start_demo(void) {
 	int side = -1; // the first computer gives the frame of the screen and the place on the map
 	for (int i = 0; i < NET_PLAYERS && side < 0; i++) if (g->computer[i].active) side = i;
 	if (side >= 0) g->race = g->nation[side];
-	for (size_t p = 0; p + 8 <= units.size; p += 8) {
-		const int type = (int)rd8(units, p + 4);
-		if ((type == UNIT_START || type == UNIT_START + 1) && (int)rd8(units, p + 5) == side) move_camera((int)rd16(units, p) * TILE + TILE / 2 - VIEW_W / 2, (int)rd16(units, p + 2) * TILE + TILE / 2 - VIEW_H / 2);
-	}
+	int x = -1, y = -1;
+	find_start(units, side, &x, &y);
+	if (x >= 0) look_at(x, y);
 	g->cheats = CHEAT_SIGHT;
 	update_sight();
 	set_screen(SCREEN_GAME);
@@ -9787,6 +9946,7 @@ static void restore_game(const uint8_t *data, const save_t *h, const blob_t map)
 	memcpy(&state.game, data + sizeof(*h), save_size(h));
 	if (h->version == 1) update_save();
 	for (int i = 0; h->version < 5 && i < UNITS_MAX; i++) state.game.unit[i].eager = false; // neither has this one
+	label_map(); // the workers of the computers ask for it before the next update
 }
 
 // continue a saved game, the current one is not touched if the file is damaged

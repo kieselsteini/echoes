@@ -32,6 +32,7 @@ The pictures show the German full version.
 - Land units, ships and flying units, oil, upgrades of units and buildings
 - All 18 spells of mages, death knights, paladins and ogre-magi with mana and research, cast by the computers too
 - Patrol, stand ground and repair, the computers repair their buildings too
+- Soldiers help their neighbours who are attacked, workers and units which cannot fight back run away
 - Catapults, ballistas and battleships attack a place on the ground; their shells, cannon balls, gryphons and dragons hurt everything around the place they hit, your own units too
 - Submerged submarines and giant turtles, which only submarines, towers, flying machines and zeppelins find
 - The heroes of the campaigns, the runestone, and walls which workers build in multiplayer matches

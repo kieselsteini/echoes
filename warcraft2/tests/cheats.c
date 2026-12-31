@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
 		train_unit(hall, type); CHECK(g->unit[hall].train == type + 1); run(train_ticks(info(type)) / CHEAT_SPEED + 2); int n1 = 0; for (int i = 0; i < g->units; i++) n1 += g->unit[i].used; printf("train %d left %d ticks %d units %d->%d food %d/%d hall %d\n", g->unit[hall].train, g->unit[hall].timer, train_ticks(info(type)), n0, n1, food_used(p), food_supply(p), hall); CHECK(!g->unit[hall].train && n1 == n0 + 1); (void)before;
 		say("disco"); choose_music(); CHECK(state.music.track == SONG_DISCO); say("disco"); choose_music(); CHECK(state.music.track == (race ? SONG_ORC : SONG_HUMAN));
 		say("hatchet"); CHECK(g->cheats & CHEAT_HATCHET);
-		int tx = -1, ty = -1; for (int y = 0; y < g->height && tx < 0; y++) for (int x = 0; x < g->width; x++) { int a = x, b = y; if (is_tree(x, y) && find_tree(&g->unit[worker], &a, &b)) { tx = a; ty = b; break; } }
+		int tx = -1, ty = -1; for (int y = 0; y < g->height && tx < 0; y++) for (int x = 0; x < g->width; x++) { int a = x, b = y; if (is_tree(x, y) && find_tree(&g->unit[worker], TREE_RANGE, &a, &b)) { tx = a; ty = b; break; } }
 		give_order(0, 0, 0, -1); g->selected = 1; g->select[0] = worker; give_order(COMMAND_SMART, tx * TILE, ty * TILE, -1);
 		int ticks = 0; while (g->unit[worker].carry != CARRY_LUMBER && ticks < 3000) { run(1); ticks++; }
 		CHECK(ticks < CHOP_TICKS); printf("race %d: lumber after %d ticks\n", race, ticks);
