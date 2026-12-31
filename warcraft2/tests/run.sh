@@ -36,7 +36,7 @@ bad=0
 printf '%s\n' $names | xargs -P "$jobs" -n 1 sh one.sh || bad=1
 [ -z "$network" ] && exit $bad
 
-for t in net_match net_battle net_menus net_allies net_saved; do cc -O2 ../$t.c -o $t $flags > $t.log 2>&1 || { echo "FAILED  $t (does not compile)"; bad=1; } & done; wait
+for t in net_match net_battle net_menus net_allies net_saved net_lobby; do cc -O2 ../$t.c -o $t $flags > $t.log 2>&1 || { echo "FAILED  $t (does not compile)"; bad=1; } & done; wait
 
 # four computers play the same match, the game may not differ
 match() { # name ticks
@@ -58,7 +58,7 @@ group() { # name for the logs, program, the two clients, arguments behind the ro
 	wait
 	if [ "$(cat "$log".[012].log | grep -c 'failed 0')" = 3 ] && ! grep -q 'runtime error' "$log".[012].log && python3 -I ../net_compare.py "$log.0.log" "$log.1.log" "$log.2.log" > "$log.log" 2>&1; then echo "ok      $log"; else echo "FAILED  $log (see build/$log.*.log)"; bad=1; fi
 }
-groups() { bad=0; group net_allies net_allies anna bert allies; group net_watch net_allies anna bert watch; group net_saved net_saved neu anna; return $bad; }
+groups() { bad=0; group net_allies net_allies anna bert allies; group net_watch net_allies anna bert watch; group net_saved net_saved neu anna; group net_lobby net_lobby anna bert; return $bad; }
 
 matches & matches=$! # they use other ports than the menus
 groups & groups=$!

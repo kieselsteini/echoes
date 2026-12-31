@@ -83,7 +83,7 @@ enum {
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 13,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 14,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
@@ -171,7 +171,7 @@ enum {
 	RES_UPGRADE_DATA = 1, // time, cost and icon of the upgrades
 	TILES_FOREST = 5, TILES_ROCKS = 6, // tables of a tileset: how the forest and the rocks look after a part is gone
 	SCENERY_STUMP = 25, SCENERY_CLEARED = 0x1000, // entry and flag of these tables
-	BLAST_DAMAGE = 200, BREATH_STEPS = 26, BLAST_FRAMES = 16, BLAST_TICKS = 3, // demolition, what survives is hit again
+	BLAST_DAMAGE = 200, BREATH_STEPS = 26, BLAST_FRAMES = 16, BLAST_TICKS = 3, FIRE_TICKS = 4, // demolition, what survives is hit again
 	RES_CARRY_LUMBER = 122, RES_CARRY_GOLD = 124, // workers with goods, the peon follows the peasant
 	RES_CORPSES = 120,
 	RES_RESOURCES = 187,
@@ -179,7 +179,7 @@ enum {
 	REZ_MENU = 13, REZ_MENU_PAL = 14,
 	REZ_DIALOG = 3,
 	REZ_LAYOUT_SHAREWARE = 85,
-	STR_GAME_MENU = 7, STR_END_MENU = 9, STR_ASK_EXIT = 14, STR_ASK_RESTART = 15, STR_ASK_SURRENDER = 18, STR_ASK_QUIT = 19,
+	STR_GAME_MENU = 7, STR_END_MENU = 9, STR_ASK_EXIT = 14, STR_ASK_RESTART = 15, STR_ASK_LOBBY = 16, STR_ASK_CUSTOM = 17, STR_ASK_SURRENDER = 18, STR_ASK_QUIT = 19,
 	STR_UNITS = 1, STR_MAIN = 4, STR_CAMPAIGN = 6, STR_SHAREWARE = 101, // STRDAT
 	STR_SHAREWARE_BRIEFING = 94, // the shareware has its own missions
 	STR_STATUS = 0, STR_DISPATCH = 54, STR_MESSAGES = 40, // only used with the full version
@@ -224,7 +224,7 @@ static const ids_t *ids = &IDS_SHAREWARE;
 
 enum { SCREEN_VIDEO, SCREEN_TITLE, SCREEN_ACT, SCREEN_MENU, SCREEN_SINGLE, SCREEN_CAMPAIGN, SCREEN_BRIEFING, SCREEN_GAME, SCREEN_NAME, SCREEN_CONNECT, SCREEN_ADDRESS, SCREEN_GAMES, SCREEN_SETUP, SCREEN_CUSTOM, SCREEN_LOAD, SCREEN_STATS, SCREEN_ENDING, SCREEN_CREDITS };
 enum { ACT_NONE, ACT_SINGLE, ACT_CAMPAIGN, ACT_REPLAY, ACT_EXIT, ACT_HUMAN, ACT_ORC, ACT_BACK, ACT_PLAY, ACT_RESUME, ACT_QUIT,
-	ACT_GAME_MENU, ACT_END_MENU, ACT_ASK_RESTART, ACT_ASK_SURRENDER, ACT_ASK_QUIT, ACT_ASK_EXIT, ACT_RESTART, ACT_SURRENDER, ACT_MULTIPLAYER,
+	ACT_GAME_MENU, ACT_END_MENU, ACT_ASK_RESTART, ACT_ASK_SURRENDER, ACT_ASK_QUIT, ACT_ASK_EXIT, ACT_ASK_LOBBY, ACT_ASK_CUSTOM, ACT_LOBBY, ACT_RESTART, ACT_SURRENDER, ACT_MULTIPLAYER,
 	ACT_HELP, ACT_OPTIONS, ACT_SOUND, ACT_SPEED, ACT_PREFS, ACT_OK, ACT_CANCEL, ACT_TIPS, ACT_NEXT_TIP, ACT_OBJECTIVES, ACT_CUSTOM, ACT_SAVE, ACT_LOAD,
 	ACT_FINISH, ACT_CONTINUE, // the end of a game and of its statistics
 	ACT_KEYS, ACT_KEYS_BACK, ACT_KEYS_NEXT, ACT_KEYS_CLOSE, ACT_CREDITS,
@@ -415,7 +415,7 @@ typedef struct plan_t {
 } plan_t;
 
 // what a player orders, this is the only way to change a running game
-enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH, DO_CAST, DO_STAND, DO_ALLY };
+enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH, DO_CAST, DO_STAND, DO_ALLY, DO_CHEAT };
 typedef struct action_t {
 	uint8_t kind, player, arg, count; // arg is a command or a type
 	int16_t x, y, target; // a position in pixels or tiles
@@ -471,7 +471,7 @@ typedef struct save_t {
 	int32_t mission, race;
 	int32_t custom, scenario; // 1 is an own scenario with its settings, 2 a match; -1 if name and content of its map follow the game
 	rules_t rules;
-	uint8_t side; // which has been chosen for an own scenario
+	uint8_t side, cheats; // which has been chosen for an own scenario, and if a match allows cheats
 	int64_t time;
 	char name[SAVE_NAME];
 } save_t;
@@ -651,6 +651,8 @@ static struct state_t {
 		char names[NET_PLAYERS][NET_NAME]; // of the players of each slot
 		int saved; // number of the saved match + 1 which the lobby of the host is going to continue
 		bool loaded; // the match is a saved one
+		bool open; // the game can be found in the local network
+		bool cheats; // they are allowed in the match
 		bool watching; // the host has lost but the match needs its computer
 		uint8_t round; // tells the orders of a match from those before it was started again
 		int first; // turn with which the match has been started or loaded
@@ -1727,7 +1729,7 @@ enum { FLAGS_AFLOAT = 1 << 3 | 1 << 11 | 1 << 16 }; // ships, platforms and the 
 // around the place they hit.
 enum { MISSILE_SHELL = 7, MISSILE_ROCK = 13, MISSILE_BOLT = 14, MISSILE_BALL = 24,
 	MISSILE_HAMMER = 1, MISSILE_BREATH = 2, MISSILE_ARROW = 15, MISSILE_AXE = 16, MISSILE_TORPEDO = 17, MISSILE_NONE = 29 };
-enum { BLAST_BIG = 23, BLAST_SIEGE = 21, BLAST_SMOKE = 25, BLAST_BALL = 26 }; // the explosions
+enum { BLAST_FIRE = 19, BLAST_BIG = 23, BLAST_SIEGE = 21, BLAST_SMOKE = 25, BLAST_BALL = 26 }; // the explosions
 
 static info_t RESEARCH[UPGRADES]; // only the icon, the time and the costs are used
 static uint32_t RESEARCH_BIT[UPGRADES]; // permission of a map
@@ -1884,6 +1886,12 @@ static void load_upgrade_data(const blob_t chunk) {
 
 // random numbers of the simulation, sounds use the global ones of SDL
 static int sim_rand(const int n) { return SDL_rand_r(&state.game.seed, n); }
+
+static int count_bits(int mask) {
+	int count = 0;
+	for (; mask; mask &= mask - 1) count++;
+	return count;
+}
 
 static bool is_human(const int owner) { return state.net.active ? owner < NET_PLAYERS && (state.game.people >> owner & 1) : owner == state.game.player; }
 static int side_of(const int owner) {
@@ -2594,11 +2602,12 @@ static void cancel_building(const int i) {
 // turns, some units have their own voice. Only the sounds of the full version are known.
 enum {
 	SFX_CAPTURE = 94, SFX_RESCUE = 96, // for humans and orcs
+	SFX_DOCK = 85, SFX_BURNING = 86, SFX_CRITTER = 286, SFX_SIEGE_MOVES = 292, // the animals follow each other by tileset, each has a normal and an angry sound
 	SFX_PLACE_ERROR = 2, SFX_PLACE = 3, SFX_CONSTRUCTION = 4,
 	SFX_WORK_DONE = 41, SFX_WORKER_DONE = 42, SFX_READY = 43, SFX_HELP = 45, SFX_DEATH = 49,
 	SFX_COLLAPSE = 52, SFX_CHOP = 56, SFX_SIEGE = 55, SFX_SWORD = 60, SFX_FIST = 63, SFX_FLAME_HIT = 64, SFX_SHOT = 65, SFX_ARROW = 66, SFX_ARROW_HIT = 67, SFX_FARM = 74, SFX_MINE = 76, SFX_AXE = 77,
 	SFX_SPELLS = 98, // followed by the spells in the order of their names in the data
-	SFX_WORKER_ATTACK = 81, SFX_LUMBER_MILL = 84, SFX_PEON_READY = 114,
+	SFX_WORKER_ATTACK = 81, SFX_LUMBER_MILL = 84,
 	SFX_CLICK = 432, SFX_ACT = 433, SFX_STATS = 435, // MAINDAT, the sound of an act for humans and orcs, a counting number and a new column
 };
 enum { SPEECH_SELECTED, SPEECH_ANNOYED, SPEECH_ORDER };
@@ -2644,31 +2653,86 @@ static bool is_heard(const int x, const int y) {
 
 static int orc_voice(const int owner) { return owner == state.game.player ? state.game.race : !state.game.race; }
 
+// The lines of a unit when it is selected, when it is angry and when it gets an order. Without any of them only a click is heard.
+static speech_t find_speech(const unit_t *u, const int kind) {
+	const int type = u->type == 50 ? UNIT_KNIGHT : u->type == 49 ? UNIT_OGRE_MAGE : u->type == 51 ? UNIT_DEATH_KNIGHT : u->type == 52 ? UNIT_PALADIN :
+		u->type == UNIT_PALADIN || u->type == UNIT_OGRE_MAGE ? u->type : plain_type(u->type);
+	const uint16_t orc = u->type & 1; // the types of both races follow each other
+	if (is_tanker(type) && kind == SPEECH_ORDER) return (speech_t){ SFX_TANKER, 1, 1 };
+	if (type == UNIT_SUBMARINE + 1 && kind == SPEECH_ANNOYED) return (speech_t){ 239, 4, 1 }; // only the turtles have it
+	if (is_naval(type)) return (speech_t[]){ { SFX_SHIP_SELECTED + orc, 3, 2 }, { SFX_SHIP_ANNOYED + orc, 3, 2 }, { SFX_SHIP_ORDER + orc, 3, 2 } }[kind];
+	switch (type) {
+		case UNIT_PEASANT: return (speech_t[]){ { 271, 4, 1 }, { 264, 7, 1 }, { 275, 4, 1 } }[kind];
+		case UNIT_BALLISTA: case UNIT_CATAPULT: return (speech_t[]){ {}, {}, { SFX_SIEGE_MOVES, 1, 1 } }[kind];
+		case UNIT_KNIGHT: return (speech_t[]){ { 175, 4, 1 }, { 171, 3, 1 }, { 179, 4, 1 } }[kind];
+		case UNIT_OGRE: return (speech_t[]){ { 201, 4, 1 }, { 195, 5, 1 }, { 205, 3, 1 } }[kind];
+		case UNIT_ARCHER: return (speech_t[]){ { 140, 4, 1 }, { 136, 3, 1 }, { 144, 4, 1 } }[kind];
+		case UNIT_AXETHROWER: return (speech_t[]){ { 247, 3, 1 }, { 243, 3, 1 }, { 250, 3, 1 } }[kind];
+		case UNIT_MAGE: return (speech_t[]){ { 257, 3, 1 }, { 253, 3, 1 }, { 260, 3, 1 } }[kind];
+		case UNIT_DEATH_KNIGHT: return (speech_t[]){ { 120, 2, 1 }, { 116, 3, 1 }, { 122, 3, 1 } }[kind];
+		case UNIT_PALADIN: return (speech_t[]){ { 187, 4, 1 }, { 183, 3, 1 }, { 191, 4, 1 } }[kind];
+		case UNIT_OGRE_MAGE: return (speech_t[]){ { 212, 4, 1 }, { 208, 3, 1 }, { 216, 3, 1 } }[kind];
+		case UNIT_DWARVES: return (speech_t[]){ { 129, 2, 1 }, { 125, 3, 1 }, { 131, 5, 1 } }[kind];
+		case UNIT_SAPPERS: return (speech_t[]){ { 159, 4, 1 }, { 155, 3, 1 }, { 163, 4, 1 } }[kind];
+		case UNIT_MACHINE: return (speech_t[]){ {}, { 148, 5, 1 }, { 154, 1, 1 } }[kind];
+		case UNIT_MACHINE + 1: return (speech_t[]){ {}, { 167, 2, 1 }, { 170, 1, 1 } }[kind];
+		case UNIT_GRYPHON: return (speech_t[]){ { 283, 1, 1 }, { 283, 1, 1 }, { 284, 2, 1 } }[kind];
+		case UNIT_DRAGON: return (speech_t[]){ { 280, 1, 1 }, { 280, 1, 1 }, { 281, 2, 1 } }[kind];
+		case UNIT_EYE: case UNIT_SKELETON: case UNIT_DAEMON: return (speech_t){};
+	}
+	return (speech_t[]){ { 5 + orc, 6, 2 }, { 17 + orc, 7, 2 }, { 32 + orc, 4, 2 } }[kind];
+}
+
 static void speak(const unit_t *u, const int kind) {
 	if (kind == SPEECH_ORDER && !state.settings.feedback) return;
-	const int orc = u->type & 1; // the types of both races follow each other
-	speech_t line;
-	if (is_naval(u->type)) {
-		if (kind == SPEECH_ORDER && is_tanker(u->type)) line = (speech_t){ SFX_TANKER, 1, 1 };
-		else {
-			line = (speech_t[]){ { SFX_SHIP_SELECTED, 3, 2 }, { SFX_SHIP_ANNOYED, 3, 2 }, { SFX_SHIP_ORDER, 3, 2 } }[kind];
-			line.first = (uint16_t)(line.first + orc);
-		}
-	} else if (u->type == UNIT_PEASANT) line = (speech_t[]){ { 270, 4, 1 }, { 263, 7, 1 }, { 274, 4, 1 } }[kind];
-	else if (plain_type(u->type) == UNIT_ARCHER) line = (speech_t[]){ { 140, 4, 1 }, { 136, 3, 1 }, { 144, 4, 1 } }[kind];
-	else if (plain_type(u->type) == UNIT_AXETHROWER) line = (speech_t[]){ { 247, 3, 1 }, { 243, 3, 1 }, { 250, 3, 1 } }[kind];
-	else if (u->type == UNIT_MAGE) line = (speech_t[]){ { 257, 3, 1 }, { 253, 3, 1 }, { 260, 3, 1 } }[kind];
-	else if (plain_type(u->type) == UNIT_DEATH_KNIGHT) line = (speech_t[]){ { 120, 2, 1 }, { 116, 3, 1 }, { 122, 3, 1 } }[kind];
-	else if (caster_of(u->type) == UNIT_OGRE_MAGE) line = (speech_t[]){ { 212, 4, 1 }, { 208, 3, 1 }, { 216, 3, 1 } }[kind];
-	else if (u->type == UNIT_DWARVES) line = (speech_t[]){ { 129, 2, 1 }, { 125, 3, 1 }, { 131, 5, 1 } }[kind];
-	else if (u->type == UNIT_SAPPERS) line = (speech_t[]){ { 159, 4, 1 }, { 155, 3, 1 }, { 163, 4, 1 } }[kind];
-	else {
-		line = (speech_t[]){ { 5, 6, 2 }, { 17, 7, 2 }, { 32, 4, 2 } }[kind];
-		line.first = (uint16_t)(line.first + orc);
-	}
-	// angry units say their lines one after another
-	const int n = kind == SPEECH_ANNOYED ? (state.sound.clicks - 4) % line.count : SDL_rand(line.count);
+	speech_t line = find_speech(u, kind);
+	int n = state.sound.clicks - 4; // angry units say their lines one after another, then they calm down again
+	if (kind == SPEECH_ANNOYED && n >= line.count) { line = find_speech(u, SPEECH_SELECTED); state.sound.clicks = 0; }
+	else if (kind == SPEECH_ANNOYED) { voice_over(line.first + n * line.step); return; }
+	if (!line.count) { play_wave(1, ARC_MAIN, SFX_CLICK); return; }
+	n = SDL_rand(line.count);
 	voice_over(line.first + n * line.step);
+}
+
+// The fire on a building: the small one below 3/4 of the hit points, the big one below the half, or 0
+static int find_fire(const unit_t *u) {
+	const int max = unit_info(u)->hp;
+	if (!is_building(u->type) || is_wall(u->type) || is_inert(u->type) || u->built || u->dying) return 0;
+	return u->hp < max / 2 ? BLAST_FIRE + 1 : u->hp < max * 3 / 4 ? BLAST_FIRE : 0;
+}
+
+static int building_sound(const unit_t *u) {
+	const int orc = u->type & 1;
+	if (find_fire(u) > BLAST_FIRE) return SFX_BURNING;
+	if (is_platform(u->type)) return 82;
+	switch (u->type & ~1) {
+		case UNIT_FARM: return SFX_FARM + orc;
+		case UNIT_CHURCH: return 70 + orc;
+		case UNIT_STABLES: return 72 + orc;
+		case UNIT_INVENTOR: return 90 + orc;
+		case UNIT_AVIARY: return 87 + orc;
+		case UNIT_SHIPYARD: return 80;
+		case UNIT_MILL: return SFX_LUMBER_MILL;
+		case UNIT_FOUNDRY: return 89;
+		case UNIT_MAGE_TOWER: return 92 + orc;
+		case UNIT_SMITH: return 69;
+		case UNIT_REFINERY: return 83;
+		default: return 0;
+	}
+}
+
+static void kill(int i, int killer);
+static void add_blast_at(int kind, int x, int y);
+
+// Animals make noise when they are selected. As in the original they explode after the tenth click, but not in a match.
+static void annoy_critter(const int i) {
+	const unit_t *u = &state.game.unit[i];
+	if (state.sound.clicks < 10) { play_sound(SFX_CRITTER + state.game.era * 2 + (state.sound.clicks == 4)); return; }
+	state.sound.clicks = 0;
+	if (state.net.active) { play_sound(SFX_CRITTER + state.game.era * 2); return; }
+	add_blast_at(BLAST_BIG, u->x * TILE + u->ox + TILE / 2, u->y * TILE + u->oy + TILE / 2);
+	kill(i, -1);
+	play_sound(SFX_EXPLOSION);
 }
 
 // the sound of a selection, buildings make the noise of their work
@@ -2681,13 +2745,13 @@ static void sound_selection(void) {
 	state.sound.unit = i + 1;
 	const bool noise = state.settings.building;
 	if (u->type == UNIT_MINE) { if (noise) play_sound(SFX_MINE); return; }
-	if (is_inert(u->type)) return;
-	if (u->owner != g->player) return;
-	if (is_building(u->type) && !noise) return;
-	if (u->built) play_sound(SFX_CONSTRUCTION);
-	else if (u->type == UNIT_FARM || u->type == UNIT_FARM + 1) play_sound(SFX_FARM + (u->type & 1));
-	else if (u->type == UNIT_MILL || u->type == UNIT_MILL + 1) play_sound(SFX_LUMBER_MILL);
-	else if (!is_building(u->type)) speak(u, state.sound.clicks > 3 ? SPEECH_ANNOYED : SPEECH_SELECTED);
+	if (u->type == UNIT_CRITTER) { annoy_critter(i); return; }
+	if (is_inert(u->type) || u->owner != g->player) return;
+	if (!is_building(u->type)) { speak(u, state.sound.clicks > 3 ? SPEECH_ANNOYED : SPEECH_SELECTED); return; }
+	if (!noise) return;
+	const int id = u->built ? SFX_CONSTRUCTION : building_sound(u);
+	if (id) play_sound(id);
+	else play_wave(1, ARC_MAIN, SFX_CLICK);
 }
 
 // the news are only written if nobody can tell them
@@ -2697,7 +2761,12 @@ static void sound_ready(const unit_t *u) {
 	if (u->owner != state.game.player) return;
 	if (is_silent()) { message(localized(STR_MESSAGES, 72, "Training complete.")); return; }
 	if (is_naval(u->type)) { voice_over(SFX_SHIP_READY + (u->type & 1)); return; }
-	voice_over(u->type == UNIT_PEASANT ? 262 : u->type == UNIT_PEON ? SFX_PEON_READY : u->type == UNIT_ARCHER ? 139 : u->type == UNIT_AXETHROWER ? 246 : u->type == UNIT_DWARVES ? 128 : u->type == UNIT_SAPPERS ? 158 : u->type == UNIT_MAGE ? 256 : u->type == UNIT_DEATH_KNIGHT ? 119 : u->type == UNIT_OGRE_MAGE ? 211 : SFX_READY + (u->type & 1));
+	static const uint16_t lines[][2] = { { UNIT_PEASANT, 263 }, { UNIT_PEON, 115 }, { UNIT_KNIGHT, 174 }, { UNIT_OGRE, 200 }, { UNIT_PALADIN, 186 }, { UNIT_OGRE_MAGE, 211 },
+		{ UNIT_ARCHER, 139 }, { UNIT_RANGER, 139 }, { UNIT_AXETHROWER, 246 }, { UNIT_BERSERKER, 246 }, { UNIT_MAGE, 256 }, { UNIT_DEATH_KNIGHT, 119 }, { UNIT_DWARVES, 128 },
+		{ UNIT_SAPPERS, 158 }, { UNIT_MACHINE, 153 }, { UNIT_MACHINE + 1, 169 }, { UNIT_GRYPHON, 283 }, { UNIT_DRAGON, 279 } };
+	int id = SFX_READY + (u->type & 1);
+	for (int k = 0; k < (int)SDL_arraysize(lines); k++) if (lines[k][0] == u->type) id = lines[k][1];
+	voice_over(id);
 }
 
 static void sound_work_done(void) {
@@ -2731,6 +2800,7 @@ static void sound_help(const unit_t *a, const unit_t *t) {
 static void sound_death(const unit_t *t) {
 	if (is_building(t->type) && !is_wall(t->type) && is_silent() && (t->owner == state.game.player || is_heard(t->x, t->y))) message(localized(STR_MESSAGES, 76, "Building destroyed."));
 	if (!is_heard(t->x, t->y)) return;
+	if (t->type == UNIT_CRITTER) { play_sound(SFX_CRITTER + state.game.era * 2 + 1); return; }
 	play_sound(is_naval(t->type) ? SFX_SINK : is_building(t->type) ? SFX_COLLAPSE + SDL_rand(3) : SFX_DEATH + orc_voice(t->owner));
 }
 
@@ -2791,6 +2861,13 @@ static void face(unit_t *u, const int x, const int y) {
 	for (int d = 0; d < 8; d++) if (DIR_X[d] == dx && DIR_Y[d] == dy) u->dir = (uint8_t)d;
 }
 
+// does a ship lie at the coast
+static bool is_docked(const unit_t *u) {
+	const int size = unit_info(u)->size;
+	for (int y = u->y - 1; y <= u->y + size; y++) for (int x = u->x - 1; x <= u->x + size; x++) if (is_coast_edge(x, y)) return true;
+	return false;
+}
+
 // The data tells for every unit if it reaches land, sea and air. Submarines only hit what swims or stands at the coast,
 // and a transport at the coast can be reached from the land.
 static bool can_attack(const unit_t *a, const unit_t *t) {
@@ -2798,9 +2875,7 @@ static bool can_attack(const unit_t *a, const unit_t *t) {
 	if (!(from->basic + from->pierce)) return false;
 	if (is_flyer(t->type)) return from->targets & 4;
 	if (from->flags & FLAG_SUBMERGED) return to->flags & FLAGS_AFLOAT;
-	if (to->flags & FLAG_COASTAL) for (int y = t->y; y < t->y + to->size; y++) for (int x = t->x; x < t->x + to->size; x++) {
-		for (int d = 0; d < 8; d++) if (is_coast_edge(x + DIR_X[d], y + DIR_Y[d])) return from->targets & 3;
-	}
+	if ((to->flags & FLAG_COASTAL) && is_docked(t)) return from->targets & 3;
 	return from->targets & (is_naval(t->type) || is_platform(t->type) ? 2 : 1);
 }
 
@@ -2895,14 +2970,15 @@ static void search_attacker(const int i) {
 	if (best >= 0) set_order(&g->unit[best], ORDER_MOVE, g->unit[i].x, g->unit[i].y, -1);
 }
 
+// units of the humans who cheat cannot be hurt and kill with one hit
+static bool is_godlike(const int owner) { return (state.game.cheats & CHEAT_GOD) && is_human(owner); }
+
 // take hit points from a unit, a and source are the attacker as in damage()
 static void hurt(const unit_t *a, const int source, const int i, int hit) {
 	unit_t *t = &state.game.unit[i];
 	if (t->armored) return; // nothing hurts it
-	if (state.game.cheats & CHEAT_GOD) { // the own units cannot be hurt and kill with one hit
-		if (t->owner == state.game.player) return;
-		if (a->owner == state.game.player) hit = t->hp;
-	}
+	if (is_godlike(t->owner)) return;
+	if (is_godlike(a->owner)) hit = t->hp;
 	if (a->owner != t->owner) sound_help(a, t);
 	if (a->owner != t->owner && (unit_info(a)->flags & FLAG_SUBMERGED) && !is_human(t->owner) && t->owner != NEUTRAL) search_attacker(i);
 	t->hp -= hit;
@@ -2920,7 +2996,7 @@ static void damage(const unit_t *a, const int source, const int i) {
 	const int rage = a->bloodlust ? 2 : 1, basic = from->basic * rage;
 	int hit = (basic > armor ? basic - armor : 0) + (from->pierce + extra_damage(a)) * rage;
 	hit -= sim_rand(hit / 2 + 1);
-	if (!missile_sprite(a->type) && !((state.game.cheats & CHEAT_GOD) && t->owner == state.game.player)) sound_hit(a);
+	if (!missile_sprite(a->type) && !is_godlike(t->owner)) sound_hit(a);
 	hurt(a, source, i, hit);
 }
 
@@ -3286,7 +3362,7 @@ static void hit_wall(const unit_t *a, const int x, const int y) {
 	const int armor = g->wall_armor[side - 1], max = g->wall_hp[side - 1];
 	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce;
 	hit -= sim_rand(hit / 2 + 1);
-	if ((g->cheats & CHEAT_GOD) && a->owner == g->player) hit = max;
+	if (is_godlike(a->owner)) hit = max;
 	crack_wall(x, y, hit);
 }
 
@@ -3568,7 +3644,7 @@ static void update_runes(void) {
 		r->left = 0;
 		if (is_heard(r->x, r->y)) play_sound(SFX_EXPLOSION);
 		add_blast_at(BLAST_BIG, x, y);
-		if (u->armored || is_inert(u->type) || ((g->cheats & CHEAT_GOD) && u->owner == g->player)) continue;
+		if (u->armored || is_inert(u->type) || is_godlike(u->owner)) continue;
 		if (u->hp <= RUNE_DAMAGE) kill(o, -1);
 		else u->hp -= RUNE_DAMAGE;
 	}
@@ -3606,7 +3682,7 @@ static bool order_cast(const int i, const int spell, const int x, const int y, c
 	unit_t *u = &state.game.unit[i];
 	const spell_t *s = &SPELL[spell];
 	if (!s->cost || s->caster != caster_of(u->type) || !knows_spell(u, spell)) return false;
-	if (state.game.cheats & CHEAT_MAGIC) u->mana = MANA_MAX;
+	if ((state.game.cheats & CHEAT_MAGIC) && is_human(u->owner)) u->mana = MANA_MAX;
 	if (u->mana < s->cost || (s->aimed && !can_enchant(spell, u->owner, target))) return false;
 	set_order(u, ORDER_CAST, x, y, s->aimed ? target : -1);
 	u->spell = (uint8_t)spell;
@@ -3847,7 +3923,7 @@ static void update_harvest(const int i) {
 	}
 	face(u, u->tx, u->ty);
 	u->working = true;
-	const bool hatchet = (state.game.cheats & CHEAT_HATCHET) && u->owner == state.game.player;
+	const bool hatchet = (state.game.cheats & CHEAT_HATCHET) && is_human(u->owner);
 	if (u->timer % 25 == 0 && is_heard(u->x, u->y)) play_sound(SFX_CHOP + SDL_rand(4)); // a stroke of the axe
 	if (++u->timer < (hatchet ? CHEAT_CHOP_TICKS : CHOP_TICKS)) return;
 	clear_scenery(u->tx, u->ty, false);
@@ -4061,7 +4137,10 @@ static void follow_unit(const int i) {
 static void follow_move(const int i) {
 	unit_t *u = &state.game.unit[i];
 	if (u->target >= 0) follow_unit(i);
-	else if (!unit_distance(u, u->tx, u->ty, 1) || (!walk(i, u->tx, u->ty, 1, 0) && ++u->wait > 8)) halt(u);
+	else if (!unit_distance(u, u->tx, u->ty, 1) || (!walk(i, u->tx, u->ty, 1, 0) && ++u->wait > 8)) {
+		halt(u);
+		if (is_transport(u->type) && is_docked(u) && is_heard(u->x, u->y)) play_sound(SFX_DOCK);
+	}
 }
 
 static void update_order(const int i) {
@@ -5141,6 +5220,7 @@ static void update_sight(void) {
 	if (g->cheats & CHEAT_SIGHT) { // the whole map
 		memset(g->visible, 1, sizeof(g->visible));
 		memset(g->explored, 1, sizeof(g->explored));
+		if (state.net.active) memset(g->seen, g->people, sizeof(g->seen));
 		return;
 	}
 	memset(g->visible, 0, sizeof(g->visible));
@@ -5688,6 +5768,7 @@ static void net_close(void);
 
 static void close_stats(void);
 static void net_begin_match(void);
+static void ask_lobby(void);
 static bool can_save_game(void);
 static void skip_ending(void);
 static void open_credits(void);
@@ -5704,7 +5785,8 @@ static bool is_needed(void) {
 }
 
 static void menu_action(const int action) {
-	if (state.net.active && !state.net.host && (action == ACT_SAVE || action == ACT_LOAD || action == ACT_ASK_RESTART)) { // only the host can do this
+	const bool pair = count_bits(state.game.people & ~state.game.gone) <= 2; // two players do not need the host for the way to the lobby
+	if (state.net.active && !state.net.host && (action == ACT_SAVE || action == ACT_LOAD || action == ACT_ASK_RESTART || (action == ACT_ASK_LOBBY && !pair))) { // only the host can do this
 		insert_name(state.mp.notice, sizeof(state.mp.notice), localized(STR_MESSAGES, 27, "Only player %s can load, save and restart games."), state.net.seats[0].name);
 		return;
 	}
@@ -5713,6 +5795,7 @@ static void menu_action(const int action) {
 		else net_begin_match();
 		return;
 	}
+	if (state.net.active && action == ACT_LOBBY) { ask_lobby(); return; }
 	if (is_needed() && (action == ACT_SURRENDER || (action == ACT_FINISH && state.game.dialog == DIALOG_DEFEAT))) { // the match of the others goes on
 		menu_action(ACT_RESUME);
 		if (action == ACT_SURRENDER) { issue((action_t){ .kind = DO_QUIT }); return; }
@@ -5777,6 +5860,8 @@ static void menu_action(const int action) {
 			break;
 		}
 		case ACT_ASK_RESTART: ask(STR_ASK_RESTART); break;
+		case ACT_ASK_LOBBY: ask(STR_ASK_LOBBY); break;
+		case ACT_ASK_CUSTOM: ask(STR_ASK_CUSTOM); break;
 		case ACT_ASK_SURRENDER: ask(STR_ASK_SURRENDER); break;
 		case ACT_ASK_QUIT: ask(STR_ASK_QUIT); break;
 		case ACT_ASK_EXIT: ask(STR_ASK_EXIT); break;
@@ -6020,6 +6105,12 @@ static void draw_unit(const int i) {
 	const int rock = is_naval(u->type) && !u->dying && !u->ox && !u->oy ? (int)((SDL_GetTicks() / ROCK_TIME + (uint64_t)i) & 1) : 0;
 	if (is_flyer(u->type) && !u->dying) draw_sprite(ids->arrow + 14, 0, x, y + SHADOW_DEPTH, false, u->color);
 	draw_sprite(sprite, frame, x + (size - w) / 2, y + (size - h) / 2 - rock, flip, u->color);
+	const int fire = find_fire(u);
+	if (fire) {
+		const int id = ids->arrow - MISSILE_ARROW + fire;
+		const blob_t f = res(ARC_MAIN, id);
+		draw_sprite(id, (int)(((uint32_t)g->tick / FIRE_TICKS + (uint32_t)i) % SDL_max(rd16(f, 0), 1)), x + (size - (int)rd16(f, 2)) / 2, y + (size - (int)rd16(f, 4)) / 2, false, 0);
+	}
 	const bool flash = g->target_ticks && g->target == i && (g->target_ticks - 1) / FLASH_TICKS != 1;
 	if (is_selected(i) || flash) { // green for the own units, yellow for allies and the neutral gold mine, red for enemies
 		const bool own = u->owner == g->player, neutral = u->owner == NEUTRAL || (state.net.active && g->allied[g->player] >> u->owner & 1);
@@ -7031,14 +7122,16 @@ static void open_dialog(const int dialog) {
 		add_dialog_button(ids->layout_game_menu, 7, game_text(STR_GAME_MENU, 7), ACT_END_MENU);
 	} else if (dialog == DIALOG_END) {
 		add_dialog_button(ids->layout_end_menu, 1, game_text(STR_END_MENU, 1), ACT_GAME_MENU);
-		add_dialog_button(ids->layout_end_menu, 2, game_text(STR_END_MENU, 2), ACT_ASK_RESTART);
+		// three buttons share the same place: a mission starts again, a match goes back to the lobby, an own scenario to its settings
+		const int kind = !ids->full ? 0 : state.net.active ? 1 : state.net.custom ? 2 : 0;
+		add_dialog_button(ids->layout_end_menu, 2 + kind, game_text(STR_END_MENU, 2 + kind), (int[]){ ACT_ASK_RESTART, ACT_ASK_LOBBY, ACT_ASK_CUSTOM }[kind]);
 		add_dialog_button(ids->layout_end_menu, 5, game_text(STR_END_MENU, 5), ACT_ASK_SURRENDER);
 		add_dialog_button(ids->layout_end_menu, 6, game_text(STR_END_MENU, 6), ACT_ASK_QUIT);
 		add_dialog_button(ids->layout_end_menu, 7, game_text(STR_END_MENU, 7), ACT_ASK_EXIT);
 	} else if (dialog == DIALOG_ASK) {
 		const int question = state.game.question;
 		const int action = question == STR_ASK_RESTART ? ACT_RESTART : question == STR_ASK_SURRENDER ? ACT_SURRENDER :
-			question == STR_ASK_QUIT ? ACT_QUIT : ACT_EXIT;
+			question == STR_ASK_LOBBY ? ACT_LOBBY : question == STR_ASK_CUSTOM ? ACT_CUSTOM : question == STR_ASK_QUIT ? ACT_QUIT : ACT_EXIT;
 		add_dialog_button(ids->layout_ask, 1, game_text(question, 1), action);
 		add_dialog_button(ids->layout_ask, 2, game_text(question, 2), state.ui.direct ? ACT_RESUME : ACT_END_MENU);
 	} else {
@@ -7393,6 +7486,36 @@ static void set_allies(const int player, const int mask, const bool shared) {
 	}
 }
 
+// The cheats which also work in a match if the host allows them, those without a flag take effect once.
+static const struct { const char *text; int flag; bool single; } CHEATS[] = {
+	{ "it is a good day to die", CHEAT_GOD, false }, { "make it so", CHEAT_BUILD, false }, { "hatchet", CHEAT_HATCHET, false }, { "on screen", CHEAT_SIGHT, false }, { "never a winner", CHEAT_NEVER, true },
+	{ "disco", CHEAT_DISCO, false }, { "every little thing she does", CHEAT_MAGIC, false }, { "glittering prizes", 0, false }, { "valdez", 0, false },
+};
+
+static int find_cheat(const char *text) {
+	for (int i = 0; i < (int)SDL_arraysize(CHEATS); i++) if (!SDL_strcasecmp(text, CHEATS[i].text) && !(CHEATS[i].single && state.net.active)) return i;
+	return -1;
+}
+
+// all computers of a match do this in the same turn, the cheat counts for everybody
+static void apply_cheat(const int player, const int number) {
+	auto g = &state.game;
+	if (number >= (int)SDL_arraysize(CHEATS) || (state.net.active && (!state.net.cheats || CHEATS[number].single))) return;
+	const int flag = CHEATS[number].flag;
+	g->cheats ^= flag;
+	for (int i = 0; !flag && i < PLAYERS; i++) {
+		if (!is_human(i) && !g->computer[i].active) continue; // the computers get the first one too
+		if (!SDL_strcasecmp(CHEATS[number].text, "valdez")) { if (is_human(i)) g->oil[i] += 5000; }
+		else { g->gold[i] += 10000; g->lumber[i] += 5000; g->oil[i] += 5000; }
+	}
+	g->cheated = true;
+	update_sight();
+	const char *text = !flag || (g->cheats & flag) ? localized(STR_MESSAGES, 77, "Cheat enabled!") : localized(STR_MESSAGES, 78, "Cheat disabled!");
+	char line[96];
+	SDL_snprintf(line, sizeof(line), "%s - %s", g->names[player % NET_PLAYERS], text);
+	message(state.net.active ? line : text);
+}
+
 static void execute(const action_t *a) {
 	auto g = &state.game;
 	if (a->kind == DO_QUIT) {
@@ -7402,6 +7525,7 @@ static void execute(const action_t *a) {
 		if (a->player != g->player && !(g->fallen >> a->player & 1)) tell_player(a->player, a->arg ? 62 : 61, a->arg ? "Player %s has been thrown out." : "Player %s has left the game.");
 		return;
 	}
+	if (a->kind == DO_CHEAT) { apply_cheat(a->player, a->arg); return; }
 	if (a->kind == DO_ALLY) { set_allies(a->player, a->arg, a->target != 0); return; }
 	const formation_t formation = a->kind == DO_ORDER && a->target < 0 && a->x >= 0 && a->y >= 0 && on_map(a->x / TILE, a->y / TILE) ? find_formation(a, a->x / TILE, a->y / TILE) : (formation_t){};
 	for (int k = 0; k < a->count && k < SELECT_MAX; k++) {
@@ -7632,33 +7756,18 @@ static bool button_key(const SDL_Keycode key) {
 // the cheats of the original game, typed as a message
 static void enter_cheat(const char *text) {
 	auto g = &state.game;
-	if (state.net.active) return; // it would change the own game only
-	static const struct { const char *text; int flag; } toggles[] = {
-		{ "it is a good day to die", CHEAT_GOD }, { "make it so", CHEAT_BUILD }, { "hatchet", CHEAT_HATCHET },
-		{ "on screen", CHEAT_SIGHT }, { "never a winner", CHEAT_NEVER }, { "disco", CHEAT_DISCO },
-		{ "every little thing she does", CHEAT_MAGIC },
-	};
-	for (int i = 0; i < (int)SDL_arraysize(toggles); i++) {
-		if (SDL_strcasecmp(text, toggles[i].text)) continue;
-		g->cheats ^= toggles[i].flag;
-		g->cheated = true;
-		message(g->cheats & toggles[i].flag ? localized(STR_MESSAGES, 77, "Cheat enabled!") : localized(STR_MESSAGES, 78, "Cheat disabled!"));
-		update_sight();
-		return;
-	}
+	const int number = find_cheat(text);
+	if (number >= 0) { issue((action_t){ .kind = DO_CHEAT, .arg = (uint8_t)number }); return; }
+	if (state.net.active) return; // the others are for a single player only
 	// "tigerlily" allows to jump to any mission of the full version with "human 1" to "orc 14"
 	if (!SDL_strcasecmp(text, "tigerlily") && ids->full) g->cheats |= CHEAT_LEVELS;
 	else if ((g->cheats & CHEAT_LEVELS) && (!SDL_strncasecmp(text, "human ", 6) || !SDL_strncasecmp(text, "orc ", 4))) {
-		const int race = SDL_tolower((uint8_t)text[0]) == 'o', number = SDL_atoi(text + (race ? 4 : 6));
-		if (number < 1 || number > MISSIONS) return;
-		state.mission = number - 1;
+		const int race = SDL_tolower((uint8_t)text[0]) == 'o', mission = SDL_atoi(text + (race ? 4 : 6));
+		if (mission < 1 || mission > MISSIONS) return;
+		state.mission = mission - 1;
 		open_mission(race);
 		return;
 	}
-	else if (!SDL_strcasecmp(text, "glittering prizes")) {
-		for (int i = 0; i < PLAYERS; i++) if (i == g->player || g->computer[i].active) { g->gold[i] += 10000; g->lumber[i] += 5000; g->oil[i] += 5000; } // the computers get it too
-	}
-	else if (!SDL_strcasecmp(text, "valdez")) g->oil[g->player] += 5000;
 	else if (!SDL_strcasecmp(text, "showpath")) memset(g->explored, 1, sizeof(g->explored)); // the fog of war stays
 	else if (!SDL_strcasecmp(text, "unite the clans")) { g->cheated = true; open_dialog(DIALOG_VICTORY); return; }
 	else if (!SDL_strcasecmp(text, "you pitiful worm")) { g->cheated = true; open_dialog(DIALOG_DEFEAT); return; }
@@ -7676,7 +7785,8 @@ static void type_key(const SDL_Keycode key) {
 	const size_t length = SDL_strlen(g->typed);
 	if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
 		g->typing = false;
-		if (state.net.active) { type_name(false); send_chat(g->typed); }
+		if (state.net.active) type_name(false);
+		if (state.net.active && !(state.net.cheats && find_cheat(g->typed) >= 0)) send_chat(g->typed); // everything else is said to the others
 		else enter_cheat(g->typed);
 	} else if (key == SDLK_ESCAPE) { g->typing = false; if (state.net.active) type_name(false); }
 	else if (key == SDLK_BACKSPACE) { if (length) g->typed[length - 1] = 0; }
@@ -7709,7 +7819,7 @@ static bool hotkey(const SDL_Keycode key, const SDL_Keymod mod) {
 		case SDLK_T: menu_action(ACT_TIPS); break;
 		case SDLK_M: case SDLK_S: menu_action(ACT_SOUND); break;
 		case SDLK_Q: state.ui.direct = true; ask(STR_ASK_QUIT); break;
-		case SDLK_R: state.ui.direct = true; ask(STR_ASK_RESTART); break;
+		case SDLK_R: state.ui.direct = true; menu_action(ACT_ASK_RESTART); break;
 		case SDLK_X: state.ui.direct = true; ask(STR_ASK_EXIT); break;
 		case SDLK_Z:
 			if (g->selected) show_unit(g->select[0]);
@@ -7829,10 +7939,10 @@ static void handle_key(const SDL_Keycode key, const bool down, const bool repeat
 // Every computer simulates the whole game, only the orders of the players travel. The host collects those of one turn
 // and sends them to everybody, a computer goes on when it has the orders of its current turn. Messages have their
 // length in 4 bytes and a byte for the type, all numbers are little endian.
-enum { MSG_HELLO, MSG_START, MSG_ORDERS, MSG_TURN, MSG_DESYNC, MSG_LOBBY, MSG_CHOICE, MSG_BYE, MSG_CHAT, MSG_RESUME };
+enum { MSG_HELLO, MSG_START, MSG_ORDERS, MSG_TURN, MSG_DESYNC, MSG_LOBBY, MSG_CHOICE, MSG_BYE, MSG_CHAT, MSG_RESUME, MSG_RETURN };
 enum { SEAT_OPEN, SEAT_CLOSED, SEAT_TAKEN, SEAT_COMPUTER };
 enum { BYE_FULL, BYE_VERSION, BYE_KICKED, BYE_CANCELLED };
-enum { ACTION_SIZE = 4 + 6 + 2 * 9, START_HEADER = 8 + 8 + NET_PLAYERS * (1 + NET_NAME) + 1, RESUME_HEADER = 2 + NET_PLAYERS * NET_NAME };
+enum { ACTION_SIZE = 4 + 6 + 2 * 9, START_HEADER = 8 + 8 + NET_PLAYERS * (1 + NET_NAME) + 2, RESUME_HEADER = 2 + NET_PLAYERS * NET_NAME };
 
 typedef struct writer_t { uint8_t *data; size_t size, max; } writer_t;
 
@@ -8140,11 +8250,11 @@ static void send_lobby(void) {
 	if (!n->host || n->started) return;
 	for (int i = 0; i < n->peers; i++) {
 		if (!n->peer[i].joined) continue;
-		uint8_t data[5 + 11 + MAP_NAME + NET_PLAYERS * (3 + NET_NAME)];
+		uint8_t data[5 + 12 + MAP_NAME + NET_PLAYERS * (3 + NET_NAME)];
 		writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
 		put(&w, (uint64_t)n->peer[i].seat, 1); put(&w, (uint64_t)n->starts, 1);
 		put(&w, n->rules.fog, 1); put(&w, n->rules.resources, 1); put(&w, n->rules.era, 1); put(&w, n->rules.units, 1); put(&w, n->rules.position, 1);
-		put(&w, (uint64_t)n->width, 2); put(&w, (uint8_t)(n->scenario + 1), 1); put(&w, n->loaded, 1); put_text(&w, n->map, MAP_NAME);
+		put(&w, (uint64_t)n->width, 2); put(&w, (uint8_t)(n->scenario + 1), 1); put(&w, n->loaded, 1); put(&w, n->cheats, 1); put_text(&w, n->map, MAP_NAME);
 		for (int k = 0; k < NET_PLAYERS; k++) {
 			const seat_t *seat = &n->seats[k];
 			put(&w, seat->state, 1); put(&w, seat->side, 1); put(&w, seat->ready, 1); put_name(&w, seat->name);
@@ -8240,7 +8350,7 @@ static void net_begin_match(void) {
 		put(&w, match, 8);
 		for (int k = 0; k < NET_PLAYERS; k++) put(&w, (uint64_t)n->side[k], 1);
 		for (int k = 0; k < NET_PLAYERS; k++) put_name(&w, n->names[k]);
-		put(&w, n->round, 1);
+		put(&w, n->round, 1); put(&w, n->cheats, 1);
 		memcpy(w.data + w.size, f.data, f.size); w.size += f.size;
 		net_send(&n->peer[i], MSG_START, &w);
 	}
@@ -8320,6 +8430,43 @@ static void send_chat(const char *text) {
 
 // handle one message of another computer
 static bool resume_match(const uint8_t *data, size_t size, int slot);
+static bool pick_save(int slot);
+static void open_screen(int screen);
+static void type_name(bool on);
+
+// The match ends without a winner and its players are in the lobby again. Those who have left keep their place closed.
+static void leave_match(void) {
+	auto n = &state.net;
+	n->started = n->watching = false;
+	n->outgoing = 0; n->waiting = 0;
+	n->automatic = 0;
+	state.game.dialog = DIALOG_NONE;
+	state.game.typing = false;
+	type_name(false);
+	hush();
+	open_screen(SCREEN_SETUP);
+}
+
+static void return_to_lobby(void) {
+	auto n = &state.net;
+	writer_t w = { .data = (uint8_t[5]){}, .size = 5, .max = 5 };
+	for (int i = 0; i < n->peers; i++) if (n->peer[i].joined) net_send(&n->peer[i], MSG_RETURN, &w);
+	leave_match();
+	for (int s = 1; s < NET_PLAYERS; s++) n->seats[s].ready = false;
+	if (n->loaded && !pick_save(n->saved - 1)) { n->loaded = false; read_map(); } // the file is gone meanwhile
+	if (n->open) n->lan = NET_CreateDatagramSocket(nullptr, NET_PORT, 0);
+	send_lobby();
+}
+
+// the host brings everybody back, its only opponent may ask for it
+static void ask_lobby(void) {
+	if (state.net.host) { return_to_lobby(); return; }
+	writer_t w = { .data = (uint8_t[6]){}, .size = 5, .max = 6 };
+	put(&w, state.net.round, 1);
+	net_send(&state.net.peer[0], MSG_RETURN, &w);
+	menu_action(ACT_RESUME);
+}
+
 
 static void net_message(peer_t *p, const int type, const blob_t b) {
 	auto n = &state.net;
@@ -8344,9 +8491,9 @@ static void net_message(peer_t *p, const int type, const blob_t b) {
 	if (!n->host && type == MSG_LOBBY && !n->started) {
 		n->seat = (int)rd8(b, 0) % NET_PLAYERS; n->starts = (int)SDL_min(rd8(b, 1), NET_PLAYERS);
 		n->rules = (rules_t){ (uint8_t)rd8(b, 2), (uint8_t)rd8(b, 3), (uint8_t)rd8(b, 4), (uint8_t)rd8(b, 5), (uint8_t)rd8(b, 6), 0 };
-		n->width = (int)rd16(b, 7); n->scenario = (int)rd8(b, 9) - 1; n->loaded = rd8(b, 10) != 0; get_text(b, 11, n->map, MAP_NAME);
+		n->width = (int)rd16(b, 7); n->scenario = (int)rd8(b, 9) - 1; n->loaded = rd8(b, 10) != 0; n->cheats = rd8(b, 11) != 0; get_text(b, 12, n->map, MAP_NAME);
 		for (int k = 0; k < NET_PLAYERS; k++) {
-			const size_t at = 11 + MAP_NAME + (size_t)k * (3 + NET_NAME);
+			const size_t at = 12 + MAP_NAME + (size_t)k * (3 + NET_NAME);
 			n->seats[k] = (seat_t){ .state = (uint8_t)(rd8(b, at) % 4), .side = (uint8_t)(rd8(b, at + 1) % 3), .ready = rd8(b, at + 2) != 0 };
 			get_name(b, at + 3, n->seats[k].name);
 		}
@@ -8378,6 +8525,11 @@ static void net_message(peer_t *p, const int type, const blob_t b) {
 		else show_chat((int)rd8(b, 0) % NET_PLAYERS, text);
 		return;
 	}
+	if (type == MSG_RETURN && n->started) {
+		if (!n->host) leave_match();
+		else if (rd8(b, 0) == n->round && count_bits(n->humans) <= 2) return_to_lobby();
+		return;
+	}
 	if (!n->host && type == MSG_RESUME && b.size > RESUME_HEADER) {
 		for (int k = 0; k < NET_PLAYERS; k++) get_name(b, 2 + (size_t)k * NET_NAME, n->names[k]);
 		n->round = (uint8_t)rd8(b, 1);
@@ -8392,7 +8544,7 @@ static void net_message(peer_t *p, const int type, const blob_t b) {
 		const uint64_t seed = rd32(b, 8) | (uint64_t)rd32(b, 12) << 32;
 		for (int k = 0; k < NET_PLAYERS; k++) n->side[k] = rd8(b, 16 + (size_t)k) != 0;
 		for (int k = 0; k < NET_PLAYERS; k++) get_name(b, 16 + NET_PLAYERS + (size_t)k * NET_NAME, n->names[k]);
-		n->round = (uint8_t)rd8(b, START_HEADER - 1);
+		n->round = (uint8_t)rd8(b, START_HEADER - 2); n->cheats = rd8(b, START_HEADER - 1) != 0;
 		const blob_t map = { b.data + START_HEADER, b.size - START_HEADER };
 		if (!check_map(map)) { net_abort(localized(STR_MESSAGES, 11, "The map is damaged.")); return; }
 		start_match(map, seed);
@@ -8542,6 +8694,7 @@ static uint64_t game_hash(void) {
 		for (int k = 0; k < (int)SDL_arraysize(values); k++) *mix = (*mix ^ (uint32_t)values[k]) * 0x100000001b3u;
 	}
 	for (int k = 0; k < NET_PLAYERS; k++) *mix = (*mix ^ (uint32_t)(g->gold[k] + g->lumber[k] * 7 + g->oil[k] * 49) ^ g->researched[k] ^ (uint64_t)g->allied[k] << 32) * 0x100000001b3u;
+	*mix = (*mix ^ (uint32_t)g->cheats) * 0x100000001b3u;
 	*mix = (*mix ^ (uint32_t)(g->people | g->shared << 8 | g->gone << 16) ^ (uint64_t)g->fallen << 32) * 0x100000001b3u;
 	for (int i = 0; i < g->width * g->height; i++) *mix = (*mix ^ g->map[i]) * 0x100000001b3u;
 	for (int i = 0; i < MISSILES_MAX; i++) if (g->missile[i].used) *mix = (*mix ^ (uint32_t)g->missile[i].x ^ (uint64_t)(uint32_t)g->missile[i].y << 32) * 0x100000001b3u;
@@ -8617,7 +8770,8 @@ static const char *net_host(const int scenario, const char *map, const int port)
 	}
 	if (!read_map()) return phrase(PHRASE_NO_STARTS);
 	if (!(n->server = NET_CreateServer(nullptr, (Uint16)port, 0))) return phrase(PHRASE_PORT);
-	if (port == NET_PORT) n->lan = NET_CreateDatagramSocket(nullptr, NET_PORT, 0); // without it the game is just not found
+	n->open = port == NET_PORT;
+	if (n->open) n->lan = NET_CreateDatagramSocket(nullptr, NET_PORT, 0); // without it the game is just not found
 	n->active = n->host = true;
 	if (!state.mp.name[0]) SDL_strlcpy(state.mp.name, phrase(PHRASE_PLAYER), NET_NAME);
 	SDL_strlcpy(n->name, state.mp.name, sizeof(n->name));
@@ -8682,7 +8836,7 @@ static void net_open(const char *join, const char *map, const int players, const
 enum { SPOT_NONE, SPOT_NAME_OK, SPOT_BACK, SPOT_METHOD, SPOT_CONNECT, SPOT_DIAL, SPOT_LIST, SPOT_ITEM, SPOT_GAME, SPOT_JOIN,
 	SPOT_CREATE, SPOT_SCENARIOS, SPOT_MAP, SPOT_SCROLL, SPOT_TRACK, SPOT_PICK, SPOT_CLOSE, SPOT_START, SPOT_CANCEL, SPOT_READY, SPOT_NOTICE,
 	SPOT_SAVED, SPOT_STORE, SPOT_LOAD, SPOT_DELETE, SPOT_ABORT, SPOT_YES, SPOT_NO };
-enum { LIST_CALL, LIST_SIDE, LIST_FOG, LIST_RESOURCES, LIST_ERA, LIST_UNITS, LIST_POSITION, LIST_TYPE, LIST_PLAYERS, LIST_SIZE, LIST_ENEMIES, LIST_SEAT };
+enum { LIST_CALL, LIST_SIDE, LIST_FOG, LIST_RESOURCES, LIST_ERA, LIST_UNITS, LIST_POSITION, LIST_CHEATS, LIST_TYPE, LIST_PLAYERS, LIST_SIZE, LIST_ENEMIES, LIST_SEAT };
 enum { SCENARIO_ROWS = 6, GAME_ROWS = 7, ROW_H = 18, DROP_H = ROW_H + 4 };
 
 static bool hovered(const int x, const int y, const int w, const int h) {
@@ -8757,8 +8911,8 @@ static const uint8_t SIDE_ITEMS[3] = { 1, 2, 0 };
 static int list_items(const int list, const char *items[8]) {
 	const auto n = &state.net;
 	static const int values[][5] = { [LIST_SIDE] = { 19, 20, 10 }, [LIST_FOG] = { 14, 15 }, [LIST_RESOURCES] = { 10, 11, 12, 13 },
-		[LIST_ERA] = { 10, 21, 22, 23 }, [LIST_UNITS] = { 10, 18 }, [LIST_POSITION] = { 17, 16 } };
-	static const int counts[] = { [LIST_SIDE] = 3, [LIST_FOG] = 2, [LIST_RESOURCES] = 4, [LIST_ERA] = 4, [LIST_UNITS] = 2, [LIST_POSITION] = 2 };
+		[LIST_ERA] = { 10, 21, 22, 23 }, [LIST_UNITS] = { 10, 18 }, [LIST_POSITION] = { 17, 16 }, [LIST_CHEATS] = { 24, 25 } };
+	static const int counts[] = { [LIST_SIDE] = 3, [LIST_FOG] = 2, [LIST_RESOURCES] = 4, [LIST_ERA] = 4, [LIST_UNITS] = 2, [LIST_POSITION] = 2, [LIST_CHEATS] = 2 };
 	if (list == LIST_CALL) { items[0] = game_text(60, 1); items[1] = game_text(60, 0); return 2; }
 	if (list == LIST_TYPE) { const int count = n->custom ? 2 : 3; for (int i = 0; i < count; i++) items[i] = game_text(STR_SCENARIOS, i); return count; } // only a lobby continues matches
 	if (list == LIST_PLAYERS) { for (int i = 0; i < 3; i++) items[i] = game_text(STR_SCENARIOS, 10 + i); return 3; }
@@ -8793,6 +8947,7 @@ static int list_current(const int list) {
 	if (list == LIST_RESOURCES) return n->rules.resources % 4;
 	if (list == LIST_ERA) return n->rules.era % 4;
 	if (list == LIST_UNITS) return n->rules.units != 0;
+	if (list == LIST_CHEATS) return n->cheats;
 	return !n->rules.position;
 }
 
@@ -8807,7 +8962,6 @@ static void draw_list(const int list, const int x, const int y, const int w, con
 }
 
 // a list with a single entry, it cannot be changed
-static void draw_fixed(const int x, const int y, const int w, const char *value) { draw_list(-1, x, y, w, value, false); }
 
 // The open list lies above everything else, its entry in use covers the closed one, which is found again by its spot
 static void draw_open_list(void) {
@@ -9009,7 +9163,7 @@ static void draw_setup(void) {
 	static const int sides[] = { 10, 19, 20 };
 	draw_list(LIST_SIDE, 44, 274, 124, game_text(STR_VALUES, sides[own->side % 3]), !n->loaded);
 	draw_list(LIST_FOG, 44, 324, 124, game_text(STR_VALUES, n->rules.fog ? 14 : 15), rules);
-	draw_fixed(44, 374, 124, game_text(STR_VALUES, 24)); // cheats would change one computer only
+	draw_list(LIST_CHEATS, 44, 374, 124, game_text(STR_VALUES, n->cheats ? 25 : 24), rules);
 	static const int stocks[] = { 10, 11, 12, 13 }, eras[] = { 10, 21, 22, 23 };
 	draw_list(LIST_RESOURCES, 224, 274, 144, game_text(STR_VALUES, stocks[n->rules.resources % 4]), rules);
 	draw_list(LIST_ERA, 224, 324, 144, game_text(STR_VALUES, eras[n->rules.era % 4]), rules);
@@ -9159,6 +9313,7 @@ static void open_multiplayer(void) {
 // the settings of an own scenario, they live in the same place as those of a lobby
 static void open_custom(void) {
 	auto n = &state.net;
+	state.game.dialog = DIALOG_NONE;
 	net_reset();
 	n->custom = true;
 	n->scenario = state.mp.scenario;
@@ -9238,6 +9393,7 @@ static void choose(const int list, const int item) {
 		else if (list == LIST_ERA) n->rules.era = (uint8_t)item;
 		else if (list == LIST_UNITS) n->rules.units = (uint8_t)item;
 		else if (list == LIST_POSITION) n->rules.position = !item;
+		else if (list == LIST_CHEATS) n->cheats = item;
 		send_lobby();
 	}
 }
@@ -9394,12 +9550,6 @@ static bool check_save(const save_t *h, const int64_t size) {
 // the players who are needed to go on with a match
 static int needed_players(const typeof(state.game) *g) { return g->people & ~g->gone & ~g->fallen; }
 
-static int count_bits(int mask) {
-	int count = 0;
-	for (; mask; mask &= mask - 1) count++;
-	return count;
-}
-
 // find all save games, the newest one is the first. Matches can only be continued by the host of one.
 static void list_saves(void) {
 	auto s = &state.saves;
@@ -9440,7 +9590,7 @@ static bool save_game(const int slot, const char *name, const int dialog) {
 	h->version = SAVE_VERSION; h->size = sizeof(state.game);
 	h->mission = state.mission; h->race = state.game.race;
 	h->custom = n->active ? SAVED_MATCH : n->custom;
-	if (own) { h->scenario = n->scenario; h->rules = n->rules; h->side = (uint8_t)n->seats[0].side; }
+	if (own) { h->scenario = n->scenario; h->rules = n->rules; h->side = (uint8_t)n->seats[0].side; h->cheats = n->cheats; }
 	SDL_GetCurrentTime(&h->time);
 	SDL_strlcpy(h->name, name, SAVE_NAME);
 	auto g = &state.game;
@@ -9566,6 +9716,7 @@ static bool resume_match(const uint8_t *data, const size_t size, const int slot)
 	if (!open_save(data, size, &h) || h.custom != SAVED_MATCH) return false;
 	n->scenario = h.scenario;
 	n->rules = h.rules;
+	n->cheats = h.cheats;
 	restore_game(data, &h, host_map());
 	if (!check_match() || !(needed_players(g) >> slot & 1)) { SDL_zerop(g); return false; }
 	n->loaded = true;
@@ -9582,8 +9733,8 @@ static bool resume_match(const uint8_t *data, const size_t size, const int slot)
 	g->player = slot;
 	g->race = g->nation[slot];
 	for (int i = 0; i < g->width * g->height; i++) g->explored[i] = g->seen[i] >> slot & 1;
-	g->selected = g->page = g->place = g->targeting = g->dialog = g->cheats = g->message_ticks = g->mark_ticks = g->target_ticks = 0;
-	g->over = g->typing = g->cheated = false;
+	g->selected = g->page = g->place = g->targeting = g->dialog = g->message_ticks = g->mark_ticks = g->target_ticks = 0;
+	g->over = g->typing = false;
 	hush();
 	state.sound.help = 0;
 	net_rewind();
@@ -9611,6 +9762,7 @@ static bool pick_save(const int slot) {
 		SDL_strlcpy(n->map, s->list[i].name, MAP_NAME);
 	}
 	n->rules = h.rules;
+	n->cheats = h.cheats;
 	n->scenario = h.scenario;
 	n->saved = slot + 1;
 	n->loaded = true;

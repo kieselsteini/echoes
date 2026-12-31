@@ -515,6 +515,29 @@ slider at 35 and 38, its knob at 40 and its track at 44.
 11025 Hz, mono). `MAINDAT.WAR` 432 is the click of a button, 433 and 434 (22050 Hz) are the sounds of an act for humans and orcs
 (433 found in a video, 434 *(assumed)*), 435 is a counting number of the statistics and 436 a new column of them.
 
+Which sound belongs to what is told by `WAR2.EXE` and fits to the names (entries of the archive, humans / orcs):
+
+| Unit | selected | annoyed | order | ready |
+|------|----------|---------|-------|-------|
+| all others | 5-15 / 6-16, every second | 17-29 / 18-30 | 32-38 / 33-39 | 43 / 44 |
+| peasant (the peon only has 115 when it is ready) | 271-274 | 264-270 | 275-278 | 263 |
+| archer, axethrower | 140-143, 247-249 | 136-138, 243-245 | 144-147, 250-252 | 139, 246 |
+| knight, ogre | 175-178, 201-204 | 171-173, 195-199 | 179-182, 205-207 | 174, 200 |
+| paladin, ogre-mage | 187-190, 212-215 | 183-185, 208-210 | 191-194, 216-218 | 186, 211 |
+| mage, death knight | 257-259, 120-121 | 253-255, 116-118 | 260-262, 122-124 | 256, 119 |
+| dwarves, sappers | 129-130, 159-162 | 125-127, 155-157 | 131-135, 163-166 | 128, 158 |
+| ballista, catapult | click | click | 292 | 43, 44 |
+| flying machine, zeppelin | click | 148-152, 167-168 | 154, 170 | 153, 169 |
+| gryphon rider, dragon | 283, 280 | the same | 284-285, 281-282 | 283, 279 |
+| ships | 227-231 / 228-232 | 219-223 / 220-224, turtles 239-242 | 233-237 / 234-238, tankers 78 | 225 / 226 |
+
+The first three clicks select, the following ones play the angry lines in turn, then the unit is calm again. Buildings: farm 74 / 75,
+church and altar 70 / 71, stables and ogre mound 72 / 73, inventor and alchemist 90 / 91, aviary and roost 87 / 88, mage tower and temple
+92 / 93, smith 69, mine 76, shipyard 80, oil platform 82, refinery 83, lumber mill 84, foundry 89, building site 4, all others the click.
+A building with less than half of its hit points plays 86. A transport which reaches the coast plays 85.
+Animals have a normal and an angry sound: sheep 286, seal 288, pig 290 and the entry behind each of them. The tenth click kills
+the animal with an explosion (31), but not in a match.
+
 The narrator of the briefings is in `SNDDAT.WAR` of the CD (22050 Hz, 8 bit): entry 0, 47 and 48 are dialogs, 2 and 3
 are the last words of the campaign of the humans and of the orcs, 4-45 are the briefings, first those of the human campaign, then those of the
 orcs, long texts are split into two entries. The assignments follow from the lengths of the recordings; entry 4 was found in a
@@ -529,6 +552,11 @@ commands this byte is zero, so the label follows the end of the string which the
 
 A unit reveals the tiles around one tile in its middle (position + size / 2) with `|dx|, |dy| ≤ sight` and
 `dx² + dy² ≤ (sight + 1)²`. The minimap only shows tiles whose neighbours are all explored.
+
+## Fire
+
+Finished buildings below 3/4 of their hit points burn with missile type `13` (sprite 343), below the half with `14` (344). The place in the
+middle of the building and the speed of 4 ticks per picture are *(assumed)*.
 
 ## Walls
 
@@ -815,6 +843,12 @@ The rules come from `WAR2.EXE`, the texts and positions from the layouts 59 to 6
 - Lines of moving texts are 17 pixels of the font and a gap apart: 12 pixels for briefings and last words, 8 for the credits. A
   tab goes to the next multiple of twice the width of the font (its byte 6).
 
+## End of a scenario
+
+The records 2, 3 and 4 of layout 46 lie at the same place, `WAR2.EXE` shows one of them: a mission can be restarted (question in table
+15), a match goes back to the lobby (16) and an own scenario to the choice of another one (17). In a match with more than two players only
+the host can do it, the others get text 27 of table 40. The engine still restarts matches and own scenarios with Ctrl+R.
+
 ## Multiplayer menus
 
 Layouts of `REZDAT.WAR` (records as in "Screen layouts"): 42 choice of the connection, 73 modem, 75 list of games,
@@ -829,7 +863,9 @@ the two buttons which open them, their place is *(assumed)*. Table 46 belongs to
 entries 60 to 63 of table 40 tell who has lost or left and that a message has been sent.
 
 Rules from `WAR2.EXE`: a table of 16x16 bytes tells for each player who is an enemy, each row belongs to one player and is
-set by this player only. A match with several players left is won when none of them is a computer, everybody has ticked the
+set by this player only. The values 24 and 25 of table 45 forbid or allow cheats. An allowed one is sent to all computers and changes
+the same flags everywhere, so it counts for all human players. `unite the clans`, `you pitiful worm`, `there can be only one`, `never a winner` and the
+jumps to missions do not work in a match. A match with several players left is won when none of them is a computer, everybody has ticked the
 shared victory and nobody is an enemy of somebody else in either direction. Up to seven messages of players are shown one
 below the other from 186,26 on as "name - text".
 

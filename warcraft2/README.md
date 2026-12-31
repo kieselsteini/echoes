@@ -39,7 +39,8 @@ The pictures show the German full version.
 - Statistics with score and rank after each game, then the next mission up to the last words of the campaign
 - Saving and loading with the windows of the original
 - The list of hotkeys (Ctrl+H) and the credits
-- Sound effects, voices and FM-synthesized music
+- Sound effects, FM-synthesized music and the own voices of all units, which lose their patience when they are clicked too often. Animals do not survive it
+- Damaged buildings burn
 - Original 640x480 picture in a resizable window or fullscreen
 
 ## Game data
@@ -103,7 +104,7 @@ The left button selects units and presses buttons, the right button gives orders
 |-----|--------|
 | Arrow keys | scroll the map |
 | F10 | game menu |
-| Return | type a message: to other players in a match, otherwise a cheat |
+| Return | type a message to other players in a match, or a cheat |
 | F1, F5 | help, options (full version, Ctrl+O too) |
 | Ctrl+H | list of the hotkeys |
 | Shift+F2, F3, F4 | remember a place of the map |
@@ -187,6 +188,10 @@ once more.
 | `every little thing she does` | magicians always have all of their mana (switch) |
 | `tigerlily` | allows to jump to a mission with `human 1` to `human 14` and `orc 1` to `orc 14` (full version) |
 
+In a match the host chooses in the lobby if cheats are allowed ("Cheat-Codes: zugelassen"). They count for all players then,
+and everybody sees who has typed one. `showpath`, `unite the clans`, `you pitiful worm`, `never a winner` and `tigerlily` only
+work for a single player. What is no cheat is sent as a message.
+
 Not available yet: `deck me out` (all upgrades), and because the engine does not have what they act on:
 `noglues` (magic traps), `there can be only one` (end of the campaign).
 
@@ -202,6 +207,8 @@ all of its buildings attacks with everything it has.
 
 Blacksmith, lumber mill, foundry and church research upgrades. The buttons of the units change with the weapons and
 shields, the yellow numbers show what has been gained.
+
+"eigenes Szenario laden" of the menu which ends the scenario goes back to these settings. Ctrl+R starts the same scenario again.
 
 ### Maps of your own
 
@@ -228,8 +235,8 @@ a way to connect:
 
 The direct cable connection of the original has been dropped. In the lobby the host picks one of the 28 built in
 scenarios or a map file, which is sent to the others when the game starts. The host also
-closes or frees places, gives them to computer opponents, removes players and sets fog of war, resources, landscape, positions and starting
-units. Everybody chooses an own side. The game starts when all players are ready.
+closes or frees places, gives them to computer opponents, removes players and sets fog of war, resources, landscape, positions, starting
+units and whether cheats work. Everybody chooses an own side. The game starts when all players are ready.
 
 A match can be started from the command line too, it begins when all players have joined:
 
@@ -241,7 +248,7 @@ A match can be started from the command line too, it begins when all players hav
 The host uses TCP port 7777, the search of the local network UDP port 7777. A firewall has to let `war2` receive
 connections (macOS asks for it). Games opened with `--port` are not found by the search. Every player needs the same
 version of the engine and of the game data. All computers calculate the same game and only send the orders of the
-players, so cheats are not available. It has only been tried on one machine.
+players. It has only been tried on one machine.
 
 ### Playing together
 
@@ -253,12 +260,14 @@ players, so cheats are not available. It has only been tried on one machine.
   "Gemeinsamer Sieg". This is not possible while a computer opponent is alive.
 - **Host**: the match runs over the computer of the host, it ends for everybody when the host quits. A host who has lost
   or surrenders can stay and watch the whole map until the others have finished.
+- **Back to the lobby**: "zurück in Chatroom" of the menu which ends the scenario ends the match and brings everybody back to the
+  lobby, where the host can change the settings and start again. With more than two players only the host can do it.
 - **Missing players**: if the orders of somebody do not arrive for three seconds, a window tells who it is. The host throws
   these players out with Alt+F2, everybody can leave with Ctrl+F1.
 
 ### Saved matches
 
-Only the host can save, load and restart a match, with the same keys and windows as in other games. During a match it is
+Only the host can save, load and restart a match, with the same keys and windows as in other games (Ctrl+R restarts). During a match it is
 loaded for everybody at once. To go on later the host opens a lobby and chooses "gespeichertes Spiel" as type in the window
 which selects the scenario. As many players are needed as were left in the match. Everybody gets the side with the own
 name, other names take the remaining ones. A match which has been loaded cannot be restarted.
