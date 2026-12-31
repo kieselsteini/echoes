@@ -31,11 +31,11 @@ int main(int argc, char **argv) {
 	SDL_strlcpy(state.core.pref, "saves/", sizeof(state.core.pref)); SDL_CreateDirectory("saves");
 	const missile_t missile = g->missile[m]; const effect_t effect = *e; const int at = (int)(e - g->effect);
 	CHECK(save_game(0, "new", DIALOG_NONE));
-	size_t size; uint8_t *d = SDL_LoadFile(save_path(0, "sav"), &size); save_t h; memcpy(&h, d, sizeof(h)); CHECK(h.version == 2);
+	size_t size; uint8_t *d = SDL_LoadFile(save_path(0, "sav"), &size); save_t h; memcpy(&h, d, sizeof(h)); CHECK(h.version == SAVE_VERSION);
 	typeof(state.game) *old = SDL_malloc(sizeof(*old)); memcpy(old, d + sizeof(h), sizeof(*old));
 	for (int i = 0; i < MISSILES_MAX; i++) { missile_t *v = &old->missile[i]; to_float(&v->x); to_float(&v->y); to_float(&v->gx); to_float(&v->gy); to_float(&v->left); to_float(&v->way); }
 	for (int i = 0; i < EFFECTS_MAX; i++) { effect_t *v = &old->effect[i]; to_float(&v->x); to_float(&v->y); to_float(&v->gx); to_float(&v->gy); to_float(&v->left); }
-	memcpy(d + sizeof(h), old, sizeof(*old)); h.version = 1; memcpy(d, &h, sizeof(h));
+	h.version = 1; h.size = (typeof(h.size))save_size(&h); size = sizeof(h) + save_size(&h); memcpy(d + sizeof(h), old, save_size(&h)); memcpy(d, &h, sizeof(h)); // without the plans
 	h.check = SDL_crc32(0, d + offsetof(save_t, version), size - offsetof(save_t, version)); memcpy(d, &h, sizeof(h)); SDL_SaveFile(save_path(1, "sav"), d, size);
 	for (int slot = 0; slot < 2; slot++) {
 		memset(g->missile, 0, sizeof(g->missile)); memset(g->effect, 0, sizeof(g->effect)); CHECK(load_game(slot));

@@ -83,14 +83,14 @@ enum {
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 11,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 12,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
 	SCENARIOS = 28, SCENARIO_MAP = 220, SCENARIO_TEXT = 22, // built in maps of the full version and their names
 	STR_SCENARIOS = 63, STR_CONNECT = 5, STR_GAMES = 38, STR_SETUP = 44, STR_VALUES = 45, STR_NAME = 51, STR_SCENARIO_DIALOG = 62,
 	REZ_SETUP = 15, SPOTS_MAX = 96, MAP_NAME_WIDTH = 270,
-	SAVE_VERSION = 2, // has to change with the meaning of the saved data, its size is checked too
+	SAVE_VERSION = 3, // has to change with the meaning of the saved data, its size is checked too
 	SAVE_SLOTS = 32, SAVE_NAME = 32, // as in the original, the name includes its end
 	STR_SAVE = 26, STR_LOAD = 27, REZ_LAYOUT_SAVE = 63, REZ_LAYOUT_LOAD = 64, REZ_LAYOUT_LOAD_MENU = 65, REZ_LAYOUT_QUESTION = 68, STR_QUESTION = 31,
 	REZ_LAYOUT_STATS = 59, STR_STATS = 22, RES_STATS = 359, RES_STATS_PAL = 363, // the layouts for 2, 4, 6 and 8 players, victory and defeat
@@ -116,6 +116,8 @@ enum {
 	BUTTONS_MAX = 8,
 	COMMANDS_MAX = 9, // buttons of the selected units
 	SELECT_MAX = 9,
+	UNIT_LIMIT = 600, // units and buildings, shared by the players who own something
+	EXIT_RANGE = 12, // tiles around a building where a trained unit may appear
 	CARGO_FIRST = 3, // place of the first passenger between the portraits
 	GROUPS_MAX = 16, // selections which are remembered
 	FORMATION_MAX = 3, // tiles between the units of a group which keep their formation
@@ -240,6 +242,7 @@ enum {
 	AI_SUBMARINES = 0x19, AI_TRANSPORTS = 0x1a, AI_BATTLESHIPS = 0x1b, AI_DESTROYERS = 0x1c, AI_MAGES = 0x1d, AI_MACHINES = 0x1e, AI_GRYPHONS = 0x20,
 	AI_BUILDS = 0x22, // number of entries of the build list which are wanted
 	AI_VARS = 0x23,
+	AI_TYPES = 32, AI_PACE = 4, // number of scripts, ticks for each count of an idle building
 };
 enum { CARRY_NONE, CARRY_GOLD, CARRY_LUMBER, CARRY_OIL };
 enum { ANIM_NONE, ANIM_DIE, ANIM_STILL, ANIM_MOVE, ANIM_ATTACK, ANIM_NOTHING }; // the order of the scripts of a unit
@@ -398,6 +401,14 @@ typedef struct computer_t {
 	uint32_t wait;
 	uint8_t var[AI_VARS];
 } computer_t;
+
+// what a unit of a computer player is up to, its order is only the next step
+enum { PLAN_NONE, PLAN_GUARD, PLAN_ATTACK, PLAN_WANDER, PLAN_PATROL, PLAN_ESCORT, PLAN_FERRY };
+typedef struct plan_t {
+	uint8_t plan, tries, nearest; // seconds without success and the shortest distance to the goal so far
+	bool lost, sailing; // the goal is on other land, a transport is on its way to the landing
+	int16_t x, y, boat; // the goal and the transport + 1 which was assigned
+} plan_t;
 
 // what a player orders, this is the only way to change a running game
 enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH, DO_CAST, DO_STAND };
@@ -604,6 +615,10 @@ static struct state_t {
 		char typed[48];
 		int message_ticks;
 		char message[96];
+		// older saves end here
+		plan_t plan[UNITS_MAX];
+		uint8_t houses[PLAYERS]; // of the computers a second ago
+		uint16_t pace[PLAYERS]; // position of the list with the pace of the buildings
 	} game;
 	struct {
 		bool active, host, started, initialized;
@@ -2167,6 +2182,7 @@ static int add_unit(const int type, const int owner, const int x, const int y) {
 		}
 	}
 	g->unit[i] = (unit_t){ .used = true, .type = (uint8_t)type, .owner = (uint8_t)owner, .color = (uint8_t)owner, .x = (int16_t)px, .y = (int16_t)py, .hp = info(type)->hp, .dir = 4, .target = -1, .mine = -1 };
+	g->plan[i] = (plan_t){};
 	if (type < UNIT_FARM) set_anim(&g->unit[i], ANIM_STILL); // only units are animated
 	start_magic(&g->unit[i]);
 	occupy(i, true);
@@ -2215,16 +2231,29 @@ static void remove_unit(const int i) {
 }
 
 // find a free place for a unit around a building
-static bool find_exit(const unit_t *b, const int type, int *x, int *y) {
+static bool find_place(const unit_t *b, const int type, const int range, int *x, int *y) {
 	const bool grid = on_grid(type);
 	const int size = unit_info(b)->size, side = grid ? 2 : 1;
-	for (int r = 1; r < (is_siege(type) ? 10 : 6); r++) { // catapults need more space
+	for (int r = 1; r <= range; r++) {
 		for (int v = b->y + size - 1 + r; v >= b->y - r - side + 1; v--) for (int u = b->x - r - side + 1; u < b->x + size + r; u++) {
 			if (grid && (u | v) & 1) continue;
 			if (square_distance(u, v, side, b->x, b->y, size) == r && can_stand(type, u, v)) { *x = u; *y = v; return true; }
 		}
 	}
 	return false;
+}
+
+static bool find_exit(const unit_t *b, const int type, int *x, int *y) { return find_place(b, type, is_siege(type) ? 9 : 5, x, y); } // catapults need more space
+
+// does a player own as many units as possible
+static bool is_full(const int owner) {
+	int count[NET_PLAYERS] = {}, players = 0;
+	if (owner >= NET_PLAYERS) return false;
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (u->used && !u->dying && u->owner < NET_PLAYERS && !count[u->owner]++) players++;
+	}
+	return count[owner] >= UNIT_LIMIT / SDL_max(players, 1);
 }
 
 static int cargo(const int transport) {
@@ -2334,9 +2363,13 @@ static void remove_building(const int i) {
 }
 
 // may a single tile carry a part of a building
-static bool fits_tile(const int type, const int x, const int y, const int builder, const int patch) {
+static bool is_known(const int x, const int y, const int builder) {
 	const int owner = state.game.unit[builder].owner; // the computer knows the whole map
-	if (!on_map(x, y) || (is_human(owner) && !knows(owner, y * state.game.width + x))) return false;
+	return !is_human(owner) || knows(owner, y * state.game.width + x);
+}
+
+static bool fits_tile(const int type, const int x, const int y, const int builder, const int patch) {
+	if (!on_map(x, y) || !is_known(x, y, builder)) return false;
 	if (is_shore(type)) { // half in the water, but never on sand or grass
 		if (!is_water(x, y) && !is_coast_edge(x, y)) return false;
 	} else if (!(is_platform(type) ? is_water(x, y) : is_solid(x, y))) return false;
@@ -2344,24 +2377,48 @@ static bool fits_tile(const int type, const int x, const int y, const int builde
 	return !o || o - 1 == builder || o - 1 == patch;
 }
 
-// check if a building fits at a place, the builder does not count
-static bool can_build(const int type, const int x, const int y, const int builder) {
+// is a place too close to a gold mine, or to the oil
+static bool is_near(const int x, const int y, const int size, const bool oil, const int range) {
+	for (int i = 0; i < state.game.units; i++) {
+		const unit_t *u = &state.game.unit[i];
+		if (!u->used || u->dying || !(oil ? u->type == UNIT_PATCH || is_platform(u->type) : u->type == UNIT_MINE)) continue;
+		const int other = unit_info(u)->size + range;
+		if (x < u->x + other && u->x < x + size + range && y < u->y + other && u->y < y + size + range) return true;
+	}
+	return false;
+}
+
+// Why a building cannot be placed, with the order of the original if there is more than one reason.
+enum { SITE_FINE, SITE_OUTSIDE, SITE_BLOCKED, SITE_MINE, SITE_OIL, SITE_INLAND, SITE_NO_PATCH, SITE_UNKNOWN };
+
+static int check_site(const int type, const int x, const int y, const int builder) {
 	const int size = info(type)->size;
 	const int patch = is_platform(type) ? patch_at(x, y) : -1;
 	const bool shore = is_shore(type);
-	if (is_platform(type) && (patch < 0 || state.game.unit[patch].x != x || state.game.unit[patch].y != y)) return false;
+	if (!on_map(x, y) || !on_map(x + size - 1, y + size - 1)) return SITE_OUTSIDE;
+	int problem = SITE_FINE;
+	if (is_hall(type) && is_near(x, y, size, false, 3)) problem = SITE_MINE;
+	if (shore && (type & ~1) != UNIT_FOUNDRY && is_near(x, y, size, true, 4)) problem = SITE_OIL;
+	if (is_platform(type) && (patch < 0 || state.game.unit[patch].x != x || state.game.unit[patch].y != y)) problem = SITE_NO_PATCH;
 	bool wet = false, dry = false;
 	for (int v = y; v < y + size; v++) for (int u = x; u < x + size; u++) {
-		if (!fits_tile(type, u, v, builder, patch)) return false;
+		if (!is_known(u, v, builder)) problem = SITE_UNKNOWN;
+		else if (!problem && !fits_tile(type, u, v, builder, patch)) problem = SITE_BLOCKED;
 		wet |= is_water(u, v); dry |= is_coast_edge(u, v);
 	}
-	if (shore && !(wet && dry)) return false;
-	// a hall needs some space to the mine
-	if (is_hall(type)) for (int i = 0; i < state.game.units; i++) {
-		const unit_t *m = &state.game.unit[i];
-		if (m->used && m->type == UNIT_MINE && x < m->x + 6 && m->x < x + 7 && y < m->y + 6 && m->y < y + 7) return false;
-	}
-	return true;
+	return shore && !(wet && dry) ? SITE_INLAND : problem;
+}
+
+static bool can_build(const int type, const int x, const int y, const int builder) { return check_site(type, x, y, builder) == SITE_FINE; }
+
+static void tell_site(const int problem) {
+	static const struct { int entry; const char *text; } texts[] = {
+		[SITE_OUTSIDE] = { 390, "You cannot build off the map." }, [SITE_BLOCKED] = { 391, "You cannot build there." },
+		[SITE_MINE] = { 395, "Too close to a gold mine." }, [SITE_OIL] = { 396, "Too close to an oil patch." },
+		[SITE_INLAND] = { 392, "This building has to be at the coast." }, [SITE_NO_PATCH] = { 394, "An oil platform needs an oil patch." },
+		[SITE_UNKNOWN] = { 393, "You have to explore this place first." },
+	};
+	message(localized(STR_UNITS, texts[problem].entry, texts[problem].text));
 }
 
 static void train_unit(const int i, int type) {
@@ -2598,13 +2655,20 @@ static void sound_selection(void) {
 	else if (!is_building(u->type)) speak(u, state.sound.clicks > 3 ? SPEECH_ANNOYED : SPEECH_SELECTED);
 }
 
+// the news are only written if nobody can tell them
+static bool is_silent(void) { return !ids->full || state.sound.mute || !state.settings.speech; }
+
 static void sound_ready(const unit_t *u) {
 	if (u->owner != state.game.player) return;
+	if (is_silent()) { message(localized(STR_MESSAGES, 72, "Training complete.")); return; }
 	if (is_naval(u->type)) { voice_over(SFX_SHIP_READY + (u->type & 1)); return; }
 	voice_over(u->type == UNIT_PEASANT ? 262 : u->type == UNIT_PEON ? SFX_PEON_READY : u->type == UNIT_ARCHER ? 139 : u->type == UNIT_AXETHROWER ? 246 : u->type == UNIT_DWARVES ? 128 : u->type == UNIT_SAPPERS ? 158 : u->type == UNIT_MAGE ? 256 : u->type == UNIT_DEATH_KNIGHT ? 119 : u->type == UNIT_OGRE_MAGE ? 211 : SFX_READY + (u->type & 1));
 }
 
-static void sound_work_done(void) { voice_over(state.game.race ? SFX_WORK_DONE : SFX_WORKER_DONE); }
+static void sound_work_done(void) {
+	if (is_silent()) message(localized(STR_MESSAGES, 73, "Work complete."));
+	else voice_over(state.game.race ? SFX_WORK_DONE : SFX_WORKER_DONE);
+}
 
 static void sound_hit(const unit_t *a) {
 	if (!is_heard(a->x, a->y)) return;
@@ -2624,10 +2688,13 @@ static void sound_hit(const unit_t *a) {
 static void sound_help(const unit_t *a, const unit_t *t) {
 	if (is_heard(a->x, a->y) || t->owner != state.game.player || state.game.tick < state.sound.help) return;
 	state.sound.help = state.game.tick + TICK_RATE * 10;
-	voice_over(SFX_HELP + orc_voice(t->owner) + 2 * SDL_rand(2));
+	const bool town = is_building(t->type);
+	if (is_silent()) message(town ? localized(STR_MESSAGES, 75, "The town is under attack!") : localized(STR_MESSAGES, 74, "We are under attack!"));
+	else voice_over(SFX_HELP + orc_voice(t->owner) + 2 * town);
 }
 
 static void sound_death(const unit_t *t) {
+	if (is_building(t->type) && !is_wall(t->type) && is_silent() && (t->owner == state.game.player || is_heard(t->x, t->y))) message(localized(STR_MESSAGES, 76, "Building destroyed."));
 	if (!is_heard(t->x, t->y)) return;
 	play_sound(is_naval(t->type) ? SFX_SINK : is_building(t->type) ? SFX_COLLAPSE + SDL_rand(3) : SFX_DEATH + orc_voice(t->owner));
 }
@@ -2670,7 +2737,7 @@ static bool walk(const int i, const int x, const int y, const int size, const in
 	if (u->blocked) { u->blocked--; return false; }
 	const int d = find_step(u, x, y, size, range);
 	if (d < 0) { // The whole surroundings have been searched. These orders go on until there is a way, the others give up soon.
-		if (u->order == ORDER_ATTACK || u->order == ORDER_HARVEST || u->order == ORDER_RETURN || (u->order == ORDER_MOVE && u->target >= 0)) u->blocked = BLOCKED_TICKS;
+		if (u->order == ORDER_ATTACK || u->order == ORDER_HARVEST || u->order == ORDER_RETURN || u->order == ORDER_BOARD || (u->order == ORDER_MOVE && u->target >= 0)) u->blocked = BLOCKED_TICKS;
 		return false;
 	}
 	occupy(i, false);
@@ -2785,7 +2852,7 @@ static void search_attacker(const int i) {
 	int best = -1;
 	for (int k = 0, near = INT32_MAX; k < g->units; k++) {
 		const unit_t *u = &g->unit[k];
-		if (k == i || !u->used || u->dying || u->hidden || u->owner != g->unit[i].owner || u->order != ORDER_STOP || !(unit_info(u)->flags & (FLAG_AIR | FLAG_SUBMERGED))) continue;
+		if (k == i || !u->used || u->dying || u->hidden || u->owner != g->unit[i].owner || (u->order != ORDER_STOP && u->order != ORDER_PATROL) || !(unit_info(u)->flags & (FLAG_AIR | FLAG_SUBMERGED))) continue;
 		const int d = unit_distance(u, g->unit[i].x, g->unit[i].y, 1);
 		if (d < near) { near = d; best = k; }
 	}
@@ -3047,7 +3114,7 @@ static void update_building(const int i) {
 			if (is_platform(b->type) && is_tanker(u->type)) { set_order(u, ORDER_HARVEST, b->x, b->y, -1); u->mine = (int16_t)i; } // it takes oil at once
 			else { unhide(k, b); set_order(u, ORDER_STOP, 0, 0, -1); }
 		}
-		if (site.owner == state.game.player) { message(localized(STR_MESSAGES, 73, "Work complete.")); sound_work_done(); }
+		if (site.owner == state.game.player) sound_work_done();
 		if (is_wall(site.type)) { remove_unit(i); raise_wall(site.x, site.y, site.type - UNIT_WALL + 1); }
 	} else if (is_tower(b->type)) {
 		if (b->sleep) { b->sleep--; return; }
@@ -3058,17 +3125,21 @@ static void update_building(const int i) {
 		const info_t *next = info(b->train - 1);
 		b->hp = SDL_max(1, b->hp + next->hp - type->hp);
 		b->type = (uint8_t)(b->train - 1); b->train = 0; b->timer = 0;
-		if (b->owner == state.game.player) { message(localized(STR_MESSAGES, 73, "Work complete.")); sound_work_done(); }
+		if (b->owner == state.game.player) sound_work_done();
 	} else if (b->train && (b->timer += step) >= train_ticks(info(b->train - 1))) {
 		int x, y;
-		if (!find_exit(b, b->train - 1, &x, &y)) return;
-		const int unit = add_unit(b->train - 1, b->owner, x, y);
+		const bool full = is_full(b->owner);
+		const int unit = !full && find_place(b, b->train - 1, EXIT_RANGE, &x, &y) ? add_unit(b->train - 1, b->owner, x, y) : -1;
 		if (unit >= 0) sound_ready(&state.game.unit[unit]);
+		else { // it is lost, but not what it costs
+			pay(b->owner, info(b->train - 1), -1);
+			if (b->owner == state.game.player) message(full ? localized(STR_MESSAGES, 65, "Cannot create any more units.") : localized(STR_MESSAGES, 64, "The exit of the building is blocked."));
+		}
 		b->train = 0; b->timer = 0;
 	} else if (b->research && (b->timer += step) >= train_ticks(&RESEARCH[b->research - 1])) {
 		finish_research(b->owner, b->research - 1);
 		b->research = 0; b->timer = 0;
-		if (b->owner == state.game.player) { message(localized(STR_MESSAGES, 73, "Work complete.")); sound_work_done(); }
+		if (b->owner == state.game.player) sound_work_done();
 	}
 }
 
@@ -3917,8 +3988,10 @@ static void follow_build(const int i) {
 		if (!walk(i, u->tx, u->ty, size, 0) && ++u->wait > 8) { if (u->owner == g->player) message(phrase(PHRASE_NO_WAY)); halt(u); }
 		return;
 	}
-	if (!can_build(u->build, u->tx, u->ty, i)) { if (u->owner == g->player) voice_over(SFX_PLACE_ERROR); if (u->owner == g->player) message(localized(STR_UNITS, 391, "You cannot build there.")); halt(u); return; }
+	const int problem = check_site(u->build, u->tx, u->ty, i);
+	if (problem) { if (u->owner == g->player) { voice_over(SFX_PLACE_ERROR); tell_site(problem); } halt(u); return; }
 	if (!can_pay(u->owner, info(u->build))) { halt(u); return; }
+	if (is_full(u->owner)) { if (u->owner == g->player) message(localized(STR_MESSAGES, 66, "Cannot create that unit.")); halt(u); return; }
 	pay(u->owner, info(u->build), 1);
 	hide(i);
 	int oil = 0;
@@ -4022,14 +4095,15 @@ static void update_unit(const int i) {
 //==[[ Computer Routines ]]=============================================================================================
 
 // The scripts of the computer players are stored in the resource ids->ai. It starts with an offset for every AI type of
-// a map. At this offset follow the offsets of the build list and of a second list (not used yet) and the script.
+// a map. At this offset follow the offsets of the build list and of the list with the pace of the buildings and the script.
 // The script knows four commands: 0 var value (set a variable), 1 offset (jump), 2 ticks (wait) and 3 condition
 // (wait until it is true). It has been decoded from the original executable.
 
 static void load_computer(const int owner, const int type, const int side) {
 	const blob_t b = res(ARC_MAIN, ids->ai);
-	const size_t entry = type < 35 ? rd16(b, (size_t)type * 2) : 0; // maps of the expansion have more types
+	const size_t entry = type < AI_TYPES ? rd16(b, (size_t)type * 2) : 0; // maps of the expansion have more types
 	state.game.computer[owner] = (computer_t){ .active = entry != 0, .side = (uint8_t)side, .pc = (uint16_t)(entry + 4), .builds = (uint16_t)rd16(b, entry) };
+	state.game.pace[owner] = entry ? (uint16_t)rd16(b, entry + 2) : 0;
 }
 
 // count the units of a type, with the ones in training
@@ -4193,6 +4267,16 @@ static int listed_research(const int entry) {
 	}
 }
 
+// An idle building of a computer counts until it trains or researches something. The list has the numbers for the types from
+// the farm to the castle. With 0xffff the building does nothing at all.
+static bool is_rested(const int owner, const unit_t *b) {
+	if (b->type >= UNIT_MINE) return true;
+	if (!state.game.pace[owner]) return true; // an old save
+	const blob_t list = res(ARC_MAIN, ids->ai);
+	const uint32_t pace = rd16(list, (size_t)state.game.pace[owner] + (size_t)(b->type - UNIT_FARM) * 2);
+	return pace != 0xffff && b->wait >= (int)pace * AI_PACE;
+}
+
 // the oil costs cannot be paid without tankers
 static bool can_save(const int owner, const info_t *what) {
 	return state.game.oil[owner] >= what->oil || count_units(owner, UNIT_TANKER + state.game.computer[owner].side) > 0;
@@ -4208,7 +4292,7 @@ static bool advance(const int owner, const int entry, const int step) {
 		if (!has_needed(owner, to)) return true;
 		for (int i = 0; i < g->units; i++) {
 			const unit_t *b = &g->unit[i];
-			if (!b->used || b->owner != owner || b->built || b->train || b->type != (to == UNIT_KEEP ? UNIT_HALL : UNIT_KEEP) + side || !can_save(owner, info(to + side))) continue;
+			if (!b->used || b->owner != owner || b->built || b->train || b->type != (to == UNIT_KEEP ? UNIT_HALL : UNIT_KEEP) + side || !can_save(owner, info(to + side)) || !is_rested(owner, b)) continue;
 			if (!can_pay(owner, info(to + side))) return false;
 			upgrade_building(i, to + side);
 			return true;
@@ -4223,7 +4307,7 @@ static bool advance(const int owner, const int entry, const int step) {
 	if (id < 0 || !can_save(owner, &RESEARCH[id])) return true;
 	for (int i = 0; i < g->units; i++) {
 		const unit_t *b = &g->unit[i];
-		if (!b->used || b->owner != owner || b->built || b->train || b->research || (b->type & ~1) != r->house) continue;
+		if (!b->used || b->owner != owner || b->built || b->train || b->research || (b->type & ~1) != r->house || !is_rested(owner, b)) continue;
 		if (!can_pay(owner, &RESEARCH[id])) return false;
 		start_research(i, id);
 		return true;
@@ -4348,15 +4432,492 @@ static void clear_harbor(const int i) {
 	if (tx >= 0) set_order(u, ORDER_MOVE, tx, ty, -1);
 }
 
-// send a unit to the closest thing of a human player
-static void raid(const int i) {
+// ---- The plans of the units. The rules are those of WAR2.EXE: new soldiers guard the side of the base which faces the
+// enemy. An attack of the script sends some waves with a number of units. Who arrives fights as long as there is an enemy
+// and strolls around afterwards.
+
+// The number of the land or sea which a tile belongs to. Trees and walls do not divide the land, ships need cells of 2x2 tiles.
+static uint16_t land_id[MAP_MAX * MAP_MAX], sea_id[MAP_MAX * MAP_MAX];
+static bool is_sea(const int x, const int y) { return is_water(x, y) && is_water(x + 1, y) && is_water(x, y + 1) && is_water(x + 1, y + 1); }
+static bool is_land(const int x, const int y) { return on_map(x, y) && !is_water(x, y); }
+
+static void label_map(void) {
+	static uint16_t queue[MAP_MAX * MAP_MAX];
+	const int w = state.game.width, h = state.game.height;
+	for (int sea = 0; sea < 2; sea++) {
+		uint16_t *id = sea ? sea_id : land_id, count = 0;
+		const int stride = sea + 1;
+		memset(id, 0, sizeof(land_id));
+		for (int y = 0; y < h; y += stride) for (int x = 0; x < w; x += stride) {
+			if (id[y * w + x] || !(sea ? is_sea(x, y) : is_land(x, y))) continue;
+			int head = 0, tail = 0;
+			id[y * w + x] = ++count;
+			queue[tail++] = (uint16_t)(y * w + x);
+			while (head < tail) {
+				const int c = queue[head++];
+				for (int d = 0; d < 8; d += 2) {
+					const int u = c % w + DIR_X[d] * stride, v = c / w + DIR_Y[d] * stride;
+					if (!on_map(u, v) || id[v * w + u] || !(sea ? is_sea(u, v) : is_land(u, v))) continue;
+					id[v * w + u] = count;
+					queue[tail++] = (uint16_t)(v * w + u);
+				}
+			}
+		}
+	}
+}
+
+static int land_at(const int x, const int y) { return on_map(x, y) ? land_id[y * state.game.width + x] : 0; }
+static int sea_at(const int x, const int y) { return on_map(x, y) ? sea_id[(y & ~1) * state.game.width + (x & ~1)] : 0; }
+
+// The map is divided into regions of 8x8 tiles. The strongest player owns a region, but workers and buildings count as weakness.
+enum { REGION = 8, REGIONS = MAP_MAX / REGION, REGION_LAND = 0, REGION_SEA, REGION_MIXED };
+static struct { int owner, kind, force[PLAYERS][2]; } region[REGIONS][REGIONS];
+
+static int strength(const unit_t *u, const int sea) {
+	if (is_worker(u->type) || is_tanker(u->type)) return -2;
+	if (is_transport(u->type)) return -5;
+	if (is_building(u->type)) return -1;
+	const info_t *type = unit_info(u);
+	return type->targets & (sea ? 2 : 1) ? (type->basic / 2 + type->pierce) * u->hp / SDL_max(info(UNIT_FOOTMAN)->hp, 1) : 0;
+}
+
+static void weigh_regions(void) {
+	auto g = &state.game;
+	memset(region, 0, sizeof(region));
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->hidden || u->dying || u->owner >= NEUTRAL) continue;
+		for (int sea = 0; sea < 2; sea++) region[u->y / REGION][u->x / REGION].force[u->owner][sea] += strength(u, sea);
+	}
+	for (int v = 0; v < g->height / REGION; v++) for (int u = 0; u < g->width / REGION; u++) {
+		auto a = &region[v][u];
+		int wet = 0, dry = 0;
+		for (int k = 0; k < REGION * REGION; k++) {
+			const int x = u * REGION + k % REGION, y = v * REGION + k / REGION;
+			wet += is_water(x, y); dry += is_ground(x, y);
+		}
+		a->kind = dry > wet ? REGION_LAND : wet > dry ? REGION_SEA : REGION_MIXED;
+		a->owner = -1;
+		for (int k = 0, best = -100; k < NET_PLAYERS && a->kind != REGION_MIXED; k++) {
+			const int force = a->force[k][a->kind];
+			if (force && force > best) { best = force; a->owner = k; }
+		}
+	}
+}
+
+static bool is_foe(const int owner, const unit_t *u) { const unit_t me = { .owner = (uint8_t)owner }; return are_enemies(&me, u); }
+
+// the closest hall, soldiers need one on the same land
+static int find_hall(const int owner, const unit_t *u) {
+	const auto g = &state.game;
+	int best = -1;
+	for (int i = 0, near = INT32_MAX; i < g->units; i++) {
+		const unit_t *b = &g->unit[i];
+		if (!b->used || b->owner != owner || !is_hall(b->type)) continue;
+		if (!is_naval(u->type) && !is_flyer(u->type) && land_at(b->x, b->y) != land_at(u->x, u->y)) continue;
+		const int d = unit_distance(b, u->x, u->y, 1);
+		if (d < near) { near = d; best = i; }
+	}
+	return best;
+}
+
+// the closest enemy which the unit can fight, soldiers stay on their land
+static int find_prey(const unit_t *u) {
+	const auto g = &state.game;
+	int best = -1;
+	for (int i = 0, near = INT32_MAX; i < g->units; i++) {
+		const unit_t *e = &g->unit[i];
+		if (!e->used || e->hidden || e->dying || is_inert(e->type) || is_wall(e->type) || !are_enemies(u, e) || is_unseen(e, u->owner) || !can_attack(u, e)) continue;
+		if (!is_naval(u->type) && !is_flyer(u->type) && (is_naval(e->type) || is_platform(e->type) || (!is_flyer(e->type) && land_at(e->x, e->y) != land_at(u->x, u->y)))) continue;
+		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
+		if (d < near) { near = d; best = i; }
+	}
+	return best;
+}
+
+// the closest cell of a sea
+static bool find_sea(const int sea, int *x, int *y) {
+	const auto g = &state.game;
+	int best = 64, bx = 0, by = 0;
+	for (int v = 0; v < g->height; v += 2) for (int u = 0; u < g->width; u += 2) {
+		if (sea_id[v * g->width + u] != sea) continue;
+		const int d = SDL_max(abs(u - *x), abs(v - *y));
+		if (d < best) { best = d; bx = u; by = v; }
+	}
+	if (best == 64) return false;
+	*x = bx; *y = by;
+	return true;
+}
+
+// Give a unit a goal. Ships need water close to it, soldiers may have to wait for a transport.
+static bool set_plan(const int i, const int plan, int x, int y) {
+	const unit_t *u = &state.game.unit[i];
+	if (is_naval(u->type) && sea_at(x, y) != sea_at(u->x, u->y) && !find_sea(sea_at(u->x, u->y), &x, &y)) return false;
+	state.game.plan[i] = (plan_t){ .plan = (uint8_t)plan, .nearest = 255, .x = (int16_t)x, .y = (int16_t)y };
+	return true;
+}
+
+// a soldier stands at the edge of the base in the direction of the closest enemy
+static void find_post(const int i, int *px, int *py) {
+	const auto g = &state.game;
+	const unit_t *u = &g->unit[i];
+	*px = u->x; *py = u->y;
+	const int hall = find_hall(u->owner, u);
+	int foe = -1, left = g->width, top = g->height, right = 0, bottom = 0;
+	for (int k = 0, near = INT32_MAX; k < g->units; k++) {
+		const unit_t *e = &g->unit[k];
+		if (!e->used || e->dying) continue;
+		if (e->owner == u->owner && is_building(e->type) && !is_platform(e->type) && !is_shore(e->type) && !is_wall(e->type)) {
+			left = SDL_min(left, e->x - 5); right = SDL_max(right, e->x + 8);
+			top = SDL_min(top, e->y - 5); bottom = SDL_max(bottom, e->y + 8);
+		}
+		if (e->hidden || !are_enemies(u, e)) continue;
+		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
+		if (d < near) { near = d; foe = k; }
+	}
+	if (hall < 0 || foe < 0) return;
+	const unit_t *h = &g->unit[hall], *e = &g->unit[foe];
+	const int dx = e->x - h->x, dy = e->y - h->y, length = SDL_max(SDL_max(abs(dx), abs(dy)), 1);
+	int x = h->x, y = h->y;
+	for (int k = 1; k <= length && x >= left && x <= right && y >= top && y <= bottom; k++) { x = h->x + dx * k / length; y = h->y + dy * k / length; }
+	for (int r = 0; r < 24; r++) for (int v = y - r; v <= y + r; v++) for (int c = x - r; c <= x + r; c++) {
+		if (SDL_max(abs(c - x), abs(v - y)) != r || land_at(c, v) != land_at(u->x, u->y) || !can_stand(u->type, on_grid(u->type) ? c & ~1 : c, on_grid(u->type) ? v & ~1 : v)) continue;
+		*px = c; *py = v;
+		return;
+	}
+}
+
+// what a unit does until it is sent to an attack
+static void first_plan(const int i) {
+	const unit_t *u = &state.game.unit[i];
+	int x = u->x, y = u->y, plan = PLAN_GUARD;
+	if (is_naval(u->type)) plan = PLAN_PATROL;
+	else if (is_flyer(u->type)) plan = PLAN_WANDER;
+	else if (state.game.tick > TICK_RATE) find_post(i, &x, &y); // the garrison of the map stays where it is
+	set_plan(i, plan, x, y);
+}
+
+// go to a goal and fight on the way
+static void advance_to(const int i, const int x, const int y) {
+	unit_t *u = &state.game.unit[i];
+	if (u->order == ORDER_PATROL && u->tx == x && u->ty == y) return;
+	set_order(u, ORDER_PATROL, x, y, -1);
+	u->from_x = (int16_t)x; u->from_y = (int16_t)y;
+}
+
+// are the enemies of this region much stronger than the own units
+static bool is_outnumbered(const unit_t *u) {
+	const auto a = &region[u->y / REGION][u->x / REGION];
+	const int sea = is_naval(u->type);
+	if (a->owner < 0 || !is_foe(u->owner, &(unit_t){ .owner = (uint8_t)a->owner })) return false;
+	return a->force[u->owner][sea] * 10 < a->force[a->owner][sea] * 4;
+}
+
+// some seconds without a step towards the goal
+static bool is_stuck(plan_t *p, const int distance, const int seconds) {
+	if (distance < p->nearest) { p->nearest = (uint8_t)SDL_min(distance, 255); p->tries = 0; return false; }
+	if (p->tries < 255) p->tries++;
+	return p->tries > seconds;
+}
+
+static void stroll(const int i) {
+	auto g = &state.game;
+	const unit_t *u = &g->unit[i];
+	plan_t *p = &g->plan[i];
+	if (u->order != ORDER_STOP && (u->order != ORDER_PATROL || (unit_distance(u, u->tx, u->ty, 1) > 2 && !is_stuck(p, unit_distance(u, u->tx, u->ty, 1), 10)))) return;
+	for (int k = 0; k < 8; k++) {
+		const int x = clampi(u->x + sim_rand(g->width / 2) - g->width / 4, 0, g->width - 1), y = clampi(u->y + sim_rand(g->height / 2) - g->height / 4, 0, g->height - 1);
+		if (!is_flyer(u->type) && (is_naval(u->type) ? sea_at(x, y) != sea_at(u->x, u->y) : land_at(x, y) != land_at(u->x, u->y) || !is_ground(x, y))) continue;
+		p->nearest = 255; p->tries = 0;
+		advance_to(i, x, y);
+		return;
+	}
+}
+
+// ships watch the way to the closest platform or patch
+static void cruise(const int i) {
 	auto g = &state.game;
 	unit_t *u = &g->unit[i];
-	for (int k = 0, best = INT32_MAX; k < g->units; k++) {
+	if (u->order != ORDER_STOP) return;
+	clear_harbor(i);
+	if (u->order != ORDER_STOP) return;
+	int best = -1;
+	for (int patch = 0; patch < 2 && best < 0; patch++) for (int k = 0, near = INT32_MAX; k < g->units; k++) {
 		const unit_t *e = &g->unit[k];
-		if (!e->used || e->hidden || e->dying || !is_human(e->owner) || is_inert(e->type) || is_unseen(e, u->owner) || !can_attack(u, e)) continue;
-		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
-		if (d < best) { best = d; set_order(u, ORDER_ATTACK, u->x, u->y, k); }
+		if (!e->used || e->built || (patch ? e->type != UNIT_PATCH : e->owner != u->owner || !is_platform(e->type))) continue;
+		const int d = unit_distance(u, e->x, e->y, 3);
+		if (d < near && sea_at(e->x, e->y) == sea_at(u->x, u->y)) { near = d; best = k; }
+	}
+	if (best < 0) return;
+	set_order(u, ORDER_PATROL, g->unit[best].x, g->unit[best].y, -1);
+	u->from_x = u->x; u->from_y = u->y;
+}
+
+static void follow_plan(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	plan_t *p = &g->plan[i];
+	if (!p->plan) first_plan(i);
+	const int distance = unit_distance(u, p->x, p->y, 1);
+	const bool close = distance < unit_info(u)->range / 2 + 4, idle = u->order == ORDER_STOP || u->order == ORDER_MOVE || u->order == ORDER_PATROL;
+	switch (p->plan) {
+		case PLAN_GUARD:
+			if (close) { p->tries = 0; break; }
+			if (u->order != ORDER_STOP && !(u->order == ORDER_ATTACK && is_outnumbered(u))) break;
+			if (++p->tries > 10) { p->x = u->x; p->y = u->y; p->tries = 0; break; } // there is no way
+			set_order(u, ORDER_MOVE, p->x, p->y, -1);
+			break;
+		case PLAN_ATTACK: case PLAN_ESCORT:
+			p->lost = !is_naval(u->type) && !is_flyer(u->type) && land_at(p->x, p->y) != land_at(u->x, u->y);
+			if (p->lost) { // a transport has to take it
+				if (p->boat && idle) set_order(u, ORDER_BOARD, u->x, u->y, p->boat - 1);
+				break;
+			}
+			p->boat = 0;
+			if (u->order == ORDER_ATTACK && u->target >= 0) { // trees or walls may protect the target
+				const unit_t *t = &g->unit[u->target];
+				const int left = unit_distance(u, t->x, t->y, unit_info(t)->size);
+				if (left <= range_of(u)) p->tries = 0;
+				else if (is_stuck(p, left, 30)) { p->plan = PLAN_WANDER; p->nearest = 255; halt(u); }
+				break;
+			}
+			if (!idle) break;
+			if (u->order != ORDER_PATROL && p->tries <= 20) p->nearest = 255; // back from a fight
+			if (!close && !is_stuck(p, distance, 20)) { advance_to(i, p->x, p->y); break; }
+			if (p->plan == PLAN_ESCORT) break;
+			{
+				const int prey = find_prey(u);
+				p->nearest = 255; p->tries = 0;
+				if (prey >= 0) set_order(u, ORDER_ATTACK, u->x, u->y, prey);
+				else p->plan = PLAN_WANDER;
+			}
+			break;
+		case PLAN_WANDER: stroll(i); break;
+		case PLAN_PATROL: cruise(i); break;
+	}
+}
+
+// ---- Transports take soldiers whose goal is on other land.
+
+// the ground which can be reached on foot from the surroundings of a tile
+static void flood_ground(const int x, const int y, const int radius) {
+	static uint16_t queue[MAP_MAX * MAP_MAX];
+	const int w = state.game.width;
+	int head = 0, tail = 0;
+	memset(reached, 0, sizeof(reached));
+	for (int v = y - radius; v <= y + radius; v++) for (int u = x - radius; u <= x + radius; u++) {
+		if (is_ground(u, v)) { reached[v * w + u] = true; queue[tail++] = (uint16_t)(v * w + u); }
+	}
+	while (head < tail) {
+		const int c = queue[head++];
+		for (int d = 0; d < 8; d++) {
+			const int u = c % w + DIR_X[d], v = c / w + DIR_Y[d];
+			if (!is_ground(u, v) || reached[v * w + u]) continue;
+			reached[v * w + u] = true;
+			queue[tail++] = (uint16_t)(v * w + u);
+		}
+	}
+}
+
+// A place at the coast for a transport, next to the ground which has been flooded and close to a tile.
+static bool find_shore(const unit_t *boat, const int x, const int y, const int spread, int *px, int *py) {
+	const auto g = &state.game;
+	const int sea = sea_at(boat->x, boat->y);
+	int best = INT32_MAX;
+	for (int v = 0; v < g->height; v += 2) for (int u = 0; u < g->width; u += 2) {
+		if (sea_id[v * g->width + u] != sea) continue;
+		int ground = 0;
+		for (int b = v - SHORE_REACH; b < v + 2 + SHORE_REACH; b++) for (int a = u - SHORE_REACH; a < u + 2 + SHORE_REACH; a++) ground += on_map(a, b) && reached[b * g->width + a];
+		if (ground < CARGO_MAX) continue;
+		const int d = SDL_max(abs(u - x), abs(v - y)) * 2 + SDL_max(abs(u - boat->x), abs(v - boat->y)) / 2 + (spread ? sim_rand(spread) : 0);
+		if (d < best) { best = d; *px = u; *py = v; }
+	}
+	return best < INT32_MAX;
+}
+
+// some fighting ships and flyers go with a transport
+static void call_escort(const int boat, const int x, const int y) {
+	auto g = &state.game;
+	const int owner = g->unit[boat].owner;
+	for (int n = 0; n < g->computer[owner].var[AI_SHIPS]; n++) {
+		int best = -1;
+		for (int i = 0, near = INT32_MAX; i < g->units; i++) {
+			const unit_t *u = &g->unit[i];
+			const int force = u->used && !u->dying && !u->hidden && u->owner == owner ? force_of(u->type) : FORCE_NONE;
+			if ((force != FORCE_SEA && force != FORCE_AIR) || g->plan[i].plan == PLAN_ESCORT || g->plan[i].plan == PLAN_ATTACK) continue;
+			const int d = unit_distance(u, g->unit[boat].x, g->unit[boat].y, 2);
+			if (d < near && (force == FORCE_AIR || sea_at(u->x, u->y) == sea_at(x, y))) { near = d; best = i; }
+		}
+		if (best < 0 || !set_plan(best, PLAN_ESCORT, x, y)) return;
+	}
+}
+
+// look for a landing at the goal of the passengers
+static bool set_sail(const int boat) {
+	auto g = &state.game;
+	unit_t *t = &g->unit[boat];
+	plan_t *p = &g->plan[boat];
+	for (int i = 0; i < g->units; i++) {
+		if (!is_aboard(i, boat)) continue;
+		const plan_t *goal = &g->plan[i];
+		int x, y;
+		flood_ground(goal->x, goal->y, 4);
+		if (!find_shore(t, goal->x, goal->y, 12, &x, &y)) { // the goal is behind trees or walls, any place on its land will do
+			for (int k = 0; k < g->width * g->height; k++) reached[k] = land_id[k] == land_at(goal->x, goal->y) && is_ground(k % g->width, k / g->width);
+			if (!find_shore(t, goal->x, goal->y, 12, &x, &y)) return false;
+		}
+		p->x = (int16_t)x; p->y = (int16_t)y; p->tries = 0; p->nearest = 255;
+		set_order(t, ORDER_MOVE, x, y, -1);
+		return true;
+	}
+	return false;
+}
+
+// find soldiers who wait on the same land for the same trip
+static bool call_passengers(const int boat) {
+	auto g = &state.game;
+	const unit_t *t = &g->unit[boat];
+	plan_t *p = &g->plan[boat];
+	int first = -1, n = 0;
+	for (int i = 0; i < g->units && n < CARGO_MAX; i++) {
+		const unit_t *u = &g->unit[i];
+		plan_t *q = &g->plan[i];
+		if (!u->used || u->dying || u->hidden || u->owner != t->owner || q->plan != PLAN_ATTACK || !q->lost || q->boat) continue;
+		if (first < 0) {
+			int x, y;
+			flood_ground(u->x, u->y, 0);
+			if (!find_shore(t, u->x, u->y, 0, &x, &y)) continue;
+			p->x = (int16_t)x; p->y = (int16_t)y; p->tries = 0;
+			first = i;
+		} else if (!reached[u->y * g->width + u->x] || land_at(q->x, q->y) != land_at(g->plan[first].x, g->plan[first].y)) continue;
+		q->boat = (int16_t)(boat + 1);
+		n++;
+	}
+	return n;
+}
+
+static void ferry(const int i) {
+	auto g = &state.game;
+	unit_t *u = &g->unit[i];
+	plan_t *p = &g->plan[i];
+	if (!p->plan) p->plan = PLAN_FERRY;
+	const int aboard = cargo(i), distance = unit_distance(u, p->x, p->y, 2);
+	if (p->sailing) {
+		if (!aboard) { p->sailing = false; p->tries = 0; return; }
+		if (distance > (u->order == ORDER_STOP ? 2 : 0)) {
+			if (is_stuck(p, distance, 15) && !set_sail(i)) p->sailing = false;
+			else if (u->order == ORDER_STOP) set_order(u, ORDER_MOVE, p->x, p->y, -1);
+			return;
+		}
+		unload(i);
+		for (int k = 0; k < g->units; k++) if (g->unit[k].used && g->plan[k].boat == i + 1 && !is_aboard(k, i)) { g->plan[k].boat = 0; g->plan[k].tries = 0; g->plan[k].nearest = 255; }
+		if (cargo(i) && ++p->tries > 5) set_sail(i); // there is no room
+		return;
+	}
+	int waiting = 0;
+	for (int k = 0; k < g->units; k++) waiting += g->unit[k].used && !g->unit[k].dying && g->plan[k].boat == i + 1 && !is_aboard(k, i);
+	if (waiting && aboard < CARGO_MAX && ++p->tries < 60) {
+		if (distance && u->order == ORDER_STOP) set_order(u, ORDER_MOVE, p->x, p->y, -1);
+		return;
+	}
+	for (int k = 0; k < g->units; k++) { // who did not make it waits for the next one
+		if (!g->unit[k].used || g->plan[k].boat != i + 1 || is_aboard(k, i)) continue;
+		g->plan[k].boat = 0;
+		if (g->unit[k].order == ORDER_BOARD) halt(&g->unit[k]);
+	}
+	if (aboard) {
+		p->sailing = set_sail(i);
+		if (p->sailing) call_escort(i, p->x, p->y);
+		else unload(i);
+	} else if (!call_passengers(i) && u->order == ORDER_STOP) clear_harbor(i);
+}
+
+// ---- Attacks
+
+// the human player with the most units
+static int choose_victim(const int owner) {
+	const auto g = &state.game;
+	int best = -1;
+	for (int i = 0, most = 0; i < NET_PLAYERS; i++) {
+		if (!is_human(i) || !is_foe(owner, &(unit_t){ .owner = (uint8_t)i })) continue;
+		int n = 0;
+		for (int k = 0; k < g->units; k++) {
+			const unit_t *u = &g->unit[k];
+			if (u->used && !u->dying && u->owner == i && !is_wall(u->type)) n += is_building(u->type) ? 1 : UNITS_MAX;
+		}
+		if (n > most) { most = n; best = i; }
+	}
+	return best;
+}
+
+// Soldiers attack the region of the victim which is the farthest from its hall, ships the oil and flyers the hall.
+static bool find_goal(const int victim, const int force, int *x, int *y) {
+	const auto g = &state.game;
+	int base = -1, goal = -1, far = 0;
+	for (int i = 0; i < g->units; i++) {
+		const unit_t *u = &g->unit[i];
+		if (!u->used || u->dying || u->hidden || u->owner != victim || is_wall(u->type)) continue;
+		if (base < 0 || (is_hall(u->type) && !is_hall(g->unit[base].type)) || (is_building(g->unit[base].type) && !is_hall(g->unit[base].type) && !is_building(u->type))) base = i;
+	}
+	if (base < 0) return false;
+	const unit_t *b = &g->unit[base];
+	*x = b->x; *y = b->y;
+	if (force == FORCE_LAND) {
+		int cx = b->x, cy = b->y;
+		for (int v = 0; v < g->height / REGION; v++) for (int u = 0; u < g->width / REGION; u++) {
+			if (region[v][u].owner != victim || region[v][u].kind != REGION_LAND) continue;
+			const int px = u * REGION + REGION / 2, py = v * REGION + REGION / 2, d = unit_distance(b, px, py, 1);
+			if (d > far) { far = d; cx = px; cy = py; }
+		}
+		for (int i = 0, near = INT32_MAX; i < g->units; i++) {
+			const unit_t *u = &g->unit[i];
+			if (!u->used || u->dying || u->hidden || u->owner != victim || is_naval(u->type) || is_flyer(u->type) || is_platform(u->type) || is_wall(u->type)) continue;
+			const int d = unit_distance(u, cx, cy, 1);
+			if (d < near) { near = d; goal = i; }
+		}
+	} else {
+		int rank = 0; // platforms, shipyards and ships or halls and everything else
+		for (int i = 0; i < g->units; i++) {
+			const unit_t *u = &g->unit[i];
+			if (!u->used || u->dying || u->hidden || u->owner != victim || is_wall(u->type)) continue;
+			const int value = force == FORCE_AIR ? 1 + is_hall(u->type) : is_platform(u->type) ? 3 : is_shipyard(u->type) ? 2 : is_naval(u->type);
+			const int d = unit_distance(u, b->x, b->y, 1);
+			if (value > rank || (value && value == rank && d > far)) { rank = value; far = d; goal = i; }
+		}
+	}
+	if (goal < 0) return false;
+	*x = g->unit[goal].x; *y = g->unit[goal].y;
+	return true;
+}
+
+// The script tells the size and the number of the waves. The last stand sends everybody.
+static void send_waves(const int owner, const bool last) {
+	static const struct { uint8_t attack, size, waves; } plans[] = {
+		[FORCE_LAND] = { AI_ATTACK, AI_SOLDIERS, AI_SOLDIERS_ON }, [FORCE_SEA] = { AI_ATTACK_SEA, AI_SHIPS, AI_SHIPS_ON }, [FORCE_AIR] = { AI_ATTACK_AIR, AI_FLYERS, AI_FLYERS_ON },
+	};
+	auto g = &state.game;
+	uint8_t *var = g->computer[owner].var;
+	for (int force = FORCE_LAND; force <= FORCE_AIR; force++) {
+		if (!var[plans[force].attack] && !last) continue;
+		const int waves = last ? 1 : var[plans[force].waves], size = last ? UNITS_MAX : var[plans[force].size];
+		var[plans[force].attack] = 0;
+		for (int w = 0; w < waves; w++) {
+			int x, y;
+			const int victim = choose_victim(owner);
+			if (victim < 0 || !find_goal(victim, force, &x, &y)) break;
+			for (int i = 0, n = 0; i < g->units && n < size; i++) {
+				const unit_t *u = &g->unit[i];
+				if (!u->used || u->dying || u->hidden || u->owner != owner || force_of(u->type) != force || g->plan[i].plan == PLAN_ATTACK) continue;
+				n += set_plan(i, PLAN_ATTACK, x, y);
+			}
+		}
+	}
+	int x, y;
+	const int victim = last ? choose_victim(owner) : -1;
+	if (victim < 0 || !find_goal(victim, FORCE_LAND, &x, &y)) return;
+	for (int i = 0; i < g->units; i++) {
+		unit_t *u = &g->unit[i];
+		if (u->used && !u->dying && !u->hidden && u->owner == owner && is_worker(u->type) && land_at(u->x, u->y) == land_at(x, y)) set_order(u, ORDER_MOVE, x, y, -1);
 	}
 }
 
@@ -4499,29 +5060,38 @@ static void follow_variables(const int owner) {
 	auto g = &state.game;
 	computer_t *c = &g->computer[owner];
 	const int side = c->side;
-	static const uint8_t attack[] = { [FORCE_NONE] = 0, [FORCE_LAND] = AI_ATTACK, [FORCE_SEA] = AI_ATTACK_SEA, [FORCE_AIR] = AI_ATTACK_AIR };
-	int hall = -1;
-	for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner == owner && is_hall(g->unit[i].type)) hall = i;
+	int hall = -1, houses = 0;
+	for (int i = 0; i < g->units; i++) {
+		unit_t *b = &g->unit[i];
+		if (!b->used || b->owner != owner || !is_building(b->type) || is_wall(b->type)) continue;
+		if (is_hall(b->type)) hall = i;
+		houses += !is_platform(b->type);
+		b->wait = b->train || b->research || b->built ? 0 : SDL_min(b->wait + TICK_RATE, 0xffff * AI_PACE);
+	}
+	send_waves(owner, houses < g->houses[owner] && houses < 3);
+	g->houses[owner] = (uint8_t)SDL_min(houses, 255);
 	for (int i = 0; i < g->units; i++) {
 		unit_t *u = &g->unit[i];
 		if (!u->used || u->owner != owner || u->dying || u->hidden) continue;
-		const int force = force_of(u->type);
-		if (is_hall(u->type) && count_units(owner, UNIT_PEASANT + side) < c->var[AI_WORKERS]) train_unit(i, UNIT_PEASANT + side);
-		else if ((u->type & ~1) == UNIT_TOWER && has_needed(owner, UNIT_GUARD_TOWER) && g->gold[owner] > 2 * info(UNIT_GUARD_TOWER + side)->gold) upgrade_building(i, UNIT_GUARD_TOWER + side); // to a guard tower
-		else if (is_building(u->type)) train_wanted(owner, i);
-		else if ((unit_info(u)->flags & FLAG_MAGIC) && conjure(i)) continue;
-		else if (u->order != ORDER_STOP) continue;
-		else if (is_worker(u->type) && hall >= 0) gather(i);
-		else if (is_tanker(u->type)) drill(owner, i);
-		else if (force != FORCE_NONE && c->var[attack[force]]) raid(i);
-		else if (is_naval(u->type)) clear_harbor(i);
+		if (is_building(u->type)) {
+			if (!is_rested(owner, u)) continue;
+			if (is_hall(u->type) && count_units(owner, UNIT_PEASANT + side) < c->var[AI_WORKERS]) train_unit(i, UNIT_PEASANT + side);
+			else if ((u->type & ~1) == UNIT_TOWER && has_needed(owner, UNIT_GUARD_TOWER) && g->gold[owner] > 2 * info(UNIT_GUARD_TOWER + side)->gold) upgrade_building(i, UNIT_GUARD_TOWER + side); // to a guard tower
+			else train_wanted(owner, i);
+		} else if ((unit_info(u)->flags & FLAG_MAGIC) && conjure(i)) continue;
+		else if (is_worker(u->type)) { if (u->order == ORDER_STOP && hall >= 0) gather(i); }
+		else if (is_tanker(u->type)) { if (u->order == ORDER_STOP) drill(owner, i); }
+		else if (is_transport(u->type)) ferry(i);
+		else follow_plan(i);
 	}
-	c->var[AI_ATTACK] = c->var[AI_ATTACK_SEA] = c->var[AI_ATTACK_AIR] = 0;
 	send_repair(owner);
 	build_next(owner);
 }
 
 static void update_computer(void) {
+	bool active = false;
+	for (int i = 0; i < PLAYERS; i++) active |= state.game.computer[i].active;
+	if (active && state.game.tick % TICK_RATE == 0) { label_map(); weigh_regions(); }
 	for (int i = 0; i < PLAYERS; i++) {
 		if (!state.game.computer[i].active) continue;
 		run_script(i);
@@ -5477,12 +6047,13 @@ static void draw_placement(const int px, const int py) {
 	const int sprite = unit_sprite(type);
 	const blob_t b = res(ARC_MAIN, sprite);
 	draw_sprite(sprite, 0, x + (size * TILE - (int)rd16(b, 2)) / 2, y + (size * TILE - (int)rd16(b, 4)) / 2, false, g->unit[g->select[0]].color);
-	const bool all = can_build(g->place, px, py, g->select[0]);
+	const int problem = check_site(g->place, px, py, g->select[0]);
+	const bool all = !problem, none = problem == SITE_OUTSIDE || problem == SITE_MINE || problem == SITE_OIL || problem == SITE_NO_PATCH;
 	const int patch = is_platform(g->place) ? patch_at(px, py) : -1;
 	bool tiles = true; // if every single tile fits then something else is wrong with the whole place
 	for (int v = 0; v < size; v++) for (int u = 0; u < size; u++) tiles &= fits_tile(g->place, px + u, py + v, g->select[0], patch);
 	for (int v = 0; v < size; v++) for (int u = 0; u < size; u++) {
-		const bool ok = all || (!tiles && fits_tile(g->place, px + u, py + v, g->select[0], patch));
+		const bool ok = all || (!none && !tiles && fits_tile(g->place, px + u, py + v, g->select[0], patch));
 		dither_rect(x + u * TILE, y + v * TILE, TILE, TILE, ok ? find_color(61, 130, 8) : find_color(182, 57, 57));
 	}
 }
@@ -5988,6 +6559,8 @@ static void draw_status(void) {
 			x += 80;
 		}
 	} else if (g->message_ticks) draw_text((ids->font + 1), VIEW_X + 2, 465, g->message, TEXT_GAME);
+	else if (g->targeting) draw_text((ids->font + 1), VIEW_X + 2, 465, localized(STR_MESSAGES, 67, "Select a target"), TEXT_GAME);
+	else if (g->place) draw_text((ids->font + 1), VIEW_X + 2, 465, localized(STR_MESSAGES, 68, "Select a position"), TEXT_GAME);
 	if (g->typing && !g->dialog) {
 		char line[64];
 		SDL_snprintf(line, sizeof(line), "%s %s_", localized(STR_STATUS, 1, "Message:"), g->typed);
@@ -6703,7 +7276,10 @@ static void run_command(const int slot) {
 			if (c.arg == SPELL_EYE) { issue_selected(DO_CAST, c.arg, u->x * TILE, u->y * TILE, -1); speak(u, SPEECH_ORDER); }
 			else g->targeting = COMMAND_CAST;
 			break;
-		case COMMAND_RETURN: issue_selected(DO_RETURN, 0, 0, 0, -1); break;
+		case COMMAND_RETURN:
+			if (u->carry && find_depot(u, u->carry) < 0) message(localized(STR_UNITS, 384, "No place to deliver... cannot return."));
+			else issue_selected(DO_RETURN, 0, 0, 0, -1);
+			break;
 		case COMMAND_PAGE: g->page = c.arg; break;
 		case COMMAND_PLACE: if (can_pay(g->player, info(c.arg))) g->place = c.arg; break;
 		case COMMAND_TRAIN: issue_selected(DO_TRAIN, c.arg, 0, 0, -1); break;
@@ -6754,7 +7330,8 @@ static void game_button(const bool left, const bool down) {
 		if (!g->selected) { g->place = 0; return; }
 		int px = mx / TILE, py = my / TILE;
 		place_position(g->place, &px, &py);
-		if (!can_build(g->place, px, py, g->select[0])) { play_sound(SFX_PLACE_ERROR); message(localized(STR_UNITS, 391, "You cannot build there.")); return; }
+		const int problem = check_site(g->place, px, py, g->select[0]);
+		if (problem) { play_sound(SFX_PLACE_ERROR); tell_site(problem); return; }
 		play_sound(SFX_PLACE);
 		issue((action_t){ .kind = DO_BUILD, .arg = (uint8_t)g->place, .count = 1, .unit = { (uint16_t)g->select[0] }, .x = (int16_t)px, .y = (int16_t)py });
 		g->place = 0; g->page = 0;
@@ -8435,9 +9012,12 @@ static const char *save_path(const int slot, const char *extension) {
 	return path;
 }
 
+// the size of the game in a save, older ones do not know the plans of the computers
+static size_t save_size(const save_t *h) { return h->version < 3 ? offsetof(typeof(state.game), plan) : sizeof(state.game); }
+
 static bool check_save(const save_t *h, const int64_t size) {
-	const int64_t map = size - (int64_t)(sizeof(*h) + sizeof(state.game)); // only an own map follows the game
-	return !memcmp(h->magic, SAVE_MAGIC, sizeof(h->magic)) && (h->version == 1 || h->version == SAVE_VERSION) && h->size == sizeof(state.game) &&
+	const int64_t map = size - (int64_t)(sizeof(*h) + save_size(h)); // only an own map follows the game
+	return !memcmp(h->magic, SAVE_MAGIC, sizeof(h->magic)) && h->version >= 1 && h->version <= SAVE_VERSION && h->size == save_size(h) &&
 		(h->scenario < 0 ? h->custom && map > MAP_NAME && map <= MAP_NAME + MAP_FILE_MAX : !map) &&
 		h->mission >= 0 && h->mission < MISSIONS && (h->race | 1) == 1 && h->scenario >= -1 && h->scenario < SCENARIOS && h->side < 3 && !h->name[SAVE_NAME - 1];
 }
@@ -8523,7 +9103,7 @@ static bool load_game(const int slot) {
 	if (size >= sizeof(h)) memcpy(&h, data, sizeof(h));
 	if (!check_save(&h, (int64_t)size) || h.check != SDL_crc32(0, data + start, size - start)) { SDL_free(data); return false; }
 	if (h.scenario < 0) {
-		const blob_t name = { data + sizeof(h) + sizeof(state.game), MAP_NAME }, map = { name.data + MAP_NAME, size - sizeof(h) - sizeof(state.game) - MAP_NAME };
+		const blob_t name = { data + sizeof(h) + save_size(&h), MAP_NAME }, map = { name.data + MAP_NAME, size - sizeof(h) - save_size(&h) - MAP_NAME };
 		char text[MAP_NAME];
 		get_text(name, 0, text, MAP_NAME);
 		void *copy = check_map(map) ? SDL_malloc(map.size) : nullptr;
@@ -8542,7 +9122,8 @@ static bool load_game(const int slot) {
 	const blob_t f = n->custom ? host_map() : res(ARC_MAIN, mission_map(h.race));
 	load_unit_data(pud_chunk(f, "UDTA"));
 	load_upgrade_data(pud_chunk(f, "UGRD"));
-	memcpy(&state.game, data + sizeof(h), sizeof(state.game));
+	memset(&state.game, 0, sizeof(state.game));
+	memcpy(&state.game, data + sizeof(h), save_size(&h));
 	if (h.version == 1) update_save();
 	SDL_free(data);
 	if (!n->custom) state.score = state.game.score;

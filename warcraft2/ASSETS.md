@@ -287,7 +287,7 @@ One tile is 32 pixels. The dying script ends with a jump to the empty script, th
 Entry 228 of `MAINDAT.WAR`. It starts with a table of `u16` offsets, indexed by the script number of the `AIPL` chunk. Each entry starts with:
 
 - `u16` offset of the build list
-- `u16` offset of a second list (unknown)
+- `u16` offset of the list with the pace of the buildings
 - the script itself
 
 | Code | Operands | Meaning |
@@ -310,10 +310,10 @@ Entry 228 of `MAINDAT.WAR`. It starts with a table of `u16` offsets, indexed by 
 
 | Variable | Meaning |
 |----------|---------|
-| `0x09`, `0x0A`, `0x0B` | attack with the land units, ships, flying units *(assumed)* |
-| `0x0D`, `0x0E` | land soldiers: the wanted number is the product |
-| `0x0F`, `0x10` | ships: product |
-| `0x11`, `0x12` | flying units: product |
+| `0x09`, `0x0A`, `0x0B` | attack with the land units, ships, flying units |
+| `0x0D`, `0x0E` | land soldiers: size and number of the waves, the wanted number is the product |
+| `0x0F`, `0x10` | ships: the same, `0x0F` is also the number of the escorts of a transport |
+| `0x11`, `0x12` | flying units: the same |
 | `0x13` | wanted workers |
 | `0x14` | wanted footmen / grunts |
 | `0x15` | wanted archers / axethrowers |
@@ -327,6 +327,23 @@ The build list is one byte per entry, ended by `0xFF`. Values below 128 are unit
 has been derived from the order of the lists *(assumed)*: 128, 129 arrows; 130 rangers; 131 to 133 longbow, scouting and
 marksmanship; 134, 135 swords; 136, 137 shields; 138, 139 catapults; 140, 141 ship cannons; 142, 143 ship armor; 144 paladins;
 145 to 151 spells; 152 keep; 153 castle.
+
+The pace list has a `u16` for each of the 35 building types from the farm (58) on. An idle building counts once every four ticks
+and starts to train or to research when it reaches the number. `0xFFFF` means never.
+
+The executable gives the units a plan which is checked once every 50 ticks:
+
+| Plan | Behaviour |
+|------|-----------|
+| guard | New soldiers stand at the edge of the base in the direction of the closest enemy. They go back after a fight and also if the enemies in their region of 8x8 tiles are more than 2.5 times stronger. |
+| attack | Go to the goal and fight on the way, then attack the closest enemies. A soldier whose goal is on other land waits for a transport. |
+| wander | Flying units, and attackers who find no enemy anymore, go to random places. |
+| patrol | Ships go back and forth between their place and the closest oil platform or patch. |
+| transport | Fetch up to six soldiers with the same goal and land them. Ships and flying units come along. |
+
+An attack goes against the human player with the most units. Soldiers get the region of this player which is the farthest from
+the hall, ships the oil platforms, then the shipyards, and flying units the hall. Everybody attacks when a computer has lost a
+building and less than three, without the platforms, are left.
 
 Scenarios of your own use the scripts 0 (land), 25 (sea) and 26 (air) of the `AIPL` chunk.
 

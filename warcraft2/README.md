@@ -137,6 +137,11 @@ Units which are sent to a unit of their own side follow it, until it does someth
 Units board a transport with a click onto it, the transport unloads everybody at the coast with the key U. Its passengers
 are shown in the info box.
 
+The lowest line tells why something cannot be built. Halls keep a distance of three tiles to gold mines, shipyards and
+refineries four tiles to the oil. A trained unit is lost if the exit of its building is blocked, but its costs are paid back. All
+players share 600 units and buildings in equal parts. News like finished work or an attack are only written if the
+speech is switched off.
+
 Later missions add more units, buildings and upgrades of the hall and the tower. Each mission offers what the original
 allows there.
 
@@ -189,7 +194,10 @@ Not available yet: `deck me out` (all upgrades), and because the engine does not
 "eigenes Szenario" of the menu for one player (full version only) starts one of the 28 built in scenarios or a map of your own against up to
 seven computers. Side, resources, landscape, starting units and the number of opponents can be chosen. All computers
 work together against the player: they found a town, research upgrades, build ships and flying units and attack. Their
-magicians cast the spells they know. They do not yet carry troops over the water.
+magicians cast the spells they know. New soldiers guard the
+side of the base which faces the enemy and go back if they are outnumbered. The attacks come in waves against the regions
+far away from the hall, transports carry troops over the water with an escort of ships. A computer which has lost nearly
+all of its buildings attacks with everything it has.
 
 Blacksmith, lumber mill, foundry and church research upgrades. The buttons of the units change with the weapons and
 shields, the yellow numbers show what has been gained.
