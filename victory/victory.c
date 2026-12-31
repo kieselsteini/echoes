@@ -335,7 +335,7 @@ static struct state_t {
 		int cam_x, cam_y, scroll_speed, speed, step, round, result;
 		float off_x, off_y; // pixels between the camera tile and the exact camera position
 		select_t select;
-		bool group, dragging, minimap, aims, texts, fog;
+		bool group, dragging, minimap, aims, texts, fog, god;
 		tile_t memory[MAP_SIZE][MAP_SIZE]; // last known state of the tiles inside the fog of war
 		int mode, slot, slot_timer, map_rows, blink, cheat;
 		int drag[4];
@@ -1620,6 +1620,7 @@ static void mover_die(mover_t *m) {
 // update a cow
 static void update_cow(mover_t *m) {
 	uint8_t *hits = &state.world.hits[m->x][m->y];
+	if (state.game.god && !state.net.duel && (m->side == 1)) *hits = 0; // cheat
 	int16_t *terrain = &state.world.terrain[m->x][m->y];
 	if (*hits) {
 		const int damage = *hits - m->armour;
@@ -1681,6 +1682,7 @@ static void update_mover(mover_t *m) {
 
 	// check for hits
 	uint8_t *hits = &state.world.hits[m->x][m->y];
+	if (state.game.god && !state.net.duel && (m->side == 1)) *hits = 0; // cheat
 	if (*hits) {
 		const int damage = *hits - m->armour - m->shield;
 		*hits = 0;
@@ -4655,6 +4657,10 @@ static void type_cheat(const SDL_Keycode key) {
 		for (int x = 0; x < MAP_SIZE; ++x) for (int y = 0; y < MAP_SIZE; ++y) reveal(1, x, y);
 	}
 	if (state.game.cheat == (('c' << 24) | ('k' << 16) | ('g' << 8) | 'w')) state.players[0].milk = state.players[0].maxmilk;
+	if (state.game.cheat == (('g' << 24) | ('o' << 16) | ('t' << 8) | 't')) { // the own units cannot be hurt
+		state.game.god = !state.game.god;
+		message(state.game.god ? "Unverwundbar: an" : "Unverwundbar: aus");
+	}
 }
 
 // handle keys inside the game
