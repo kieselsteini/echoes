@@ -22,22 +22,29 @@ The pictures show the German full version.
 | **A computer opponent at the coast** | **A computer opponent with its army** |
 | ![Town of a computer player with shipyard and foundry](screenshots/custom-coast.png) | ![Town of a computer player with ogres and catapults](screenshots/custom-army.png) |
 | **Magicians attack a fortress** | |
-| ![Mages cast fireball and blizzard on an orc fortress](screenshots/spells.png) | |
+| ![Mages cast fireball and blizzard on an orc fortress](screenshots/spells.png) | ![Statistics after a victory](screenshots/statistics.png) |
 
 ## Features
 
-- Human and orc campaigns with act screens, spoken briefings and videos; the first three missions of both can be played, the others can be loaded with a cheat but miss some of their goals
-- Own scenarios on the 28 built in maps against up to seven allied computer opponents
+- Human and orc campaigns with act screens, spoken briefings and videos, with the goals of all 28 missions
+- Own scenarios on the 28 built in maps or map files (`*.PUD`) against up to seven allied computer opponents
 - Multiplayer for up to eight players over TCP/IP, with a search in the local network
 - Land units, ships and flying units, oil, upgrades of units and buildings
 - All 18 spells of mages, death knights, paladins and ogre-magi with mana and research, cast by the computers too
+- Patrol, stand ground and repair, the computers repair their buildings too
+- Catapults, ballistas and battleships attack a place on the ground; their shells, cannon balls, gryphons and dragons hurt everything around the place they hit, your own units too
+- Submerged submarines and giant turtles, which only submarines, towers, flying machines and zeppelins find
+- The heroes of the campaigns, the runestone, and walls which workers build in multiplayer matches
 - Dwarven demolition squads and goblin sappers, which blow holes into walls, forests and rocks
+- Statistics with score and rank after each game, then the next mission up to the last words of the campaign
+- Saving and loading with the windows of the original
+- The list of hotkeys (Ctrl+H) and the credits
 - Sound effects, voices and FM-synthesized music
 - Original 640x480 picture in a resizable window or fullscreen
 
 ## Game data
 
-The game data is **not** part of this project. You need the files of an original copy of Warcraft II: Tides of Darkness (DOS). The full version is used with its own texts, it has been tested with the German one. The engine was started with the shareware version, which has not been tested again since the support of the full version.
+The game data is **not** part of this project. You need the files of an original copy of Warcraft II: Tides of Darkness (DOS). The full version is used with its own texts, it has been tested with the German one. The few texts which the engine adds are German or English, depending on the language of the data. The engine was started with the shareware version, which has not been tested again since the support of the full version.
 
 Needed are `MAINDAT.WAR`, `REZDAT.WAR` and `STRDAT.WAR`. `SFXDAT.SUD` (sound effects), `MUDDAT.CUD` (videos) and `SNDDAT.WAR` (narrator of the briefings, only on the CD) are optional. They are in the `DATA` directory of the game and have to stay together.
 
@@ -47,7 +54,7 @@ war2 searches for them in this order, in the directory itself and in its subdire
 2. the current directory
 3. the `data` subdirectory of the current directory
 4. the directory of the executable (`SDL_GetBasePath`)
-5. the preferences directory (`SDL_GetPrefPath`), which also holds the settings
+5. the preferences directory (`SDL_GetPrefPath`), which also holds the settings and the saved games
 
 | System | Preferences directory |
 | --- | --- |
@@ -77,6 +84,17 @@ make
 
 `make clean` removes the binary.
 
+### Tests
+
+```sh
+make test DATA=/path/to/WAR2
+```
+
+compiles the programs in `tests/` together with the engine and runs them, which takes about a minute and a half. They need the
+data of the full version with its map files (`*.PUD`) and check the rules of the game, the menus, saved games and matches of
+several programs over the network. Output and pictures are in `tests/build/`. `sh tests/run.sh /path/to/WAR2 ships walls` runs
+single tests.
+
 ## Controls
 
 The left button selects units and presses buttons, the right button gives orders. Buttons and menus also have hotkeys, shown as the highlighted letter.
@@ -86,19 +104,61 @@ The left button selects units and presses buttons, the right button gives orders
 | Arrow keys | scroll the map |
 | F10 | game menu |
 | Return | type a message (cheats) |
-| F1, F5 | help, options (full version) |
+| F1, F5 | help, options (full version, Ctrl+O too) |
+| Ctrl+H | list of the hotkeys |
+| Shift+F2, F3, F4 | remember a place of the map |
+| F2, F3, F4 | go to this place |
+| Ctrl+Z | go to the selected unit |
+| +, - | speed of the game, not in a match |
+| Ctrl+T | tips |
+| Ctrl+R | start the mission again |
+| Ctrl+Q, Ctrl+X | back to the main menu, leave the program |
 | F7, F8, F9 | sound, speed, preferences (full version) |
 | Tab | terrain of the minimap on / off |
-| Ctrl+M, Ctrl+S | music, sound effects on / off |
-| F11, Alt+Return | fullscreen |
+| Alt+M, Alt+S | music, sound effects on / off |
+| Ctrl+M, Ctrl+S | sound settings; on / off outside of a game and in the shareware version |
+| F11, F12 | save, load (full version, during a game) |
+| Alt+Return | fullscreen (F11 too outside of a game and in the shareware version) |
 
-Units board a transport with a click onto it, the transport unloads at the coast with the key U.
+In a game of the full version Alt works like Ctrl for all of them but M and S. The shareware version only has the arrow keys,
+F10, Return, the keys for the sound and those for fullscreen.
+
+| Mouse | Action |
+|-------|--------|
+| Shift+click, Shift+drag | add units to the selection, a click on a selected unit removes it |
+| Alt+click | select the last group of a unit |
+| Click on a portrait | select only this unit of a group, show the place of a single unit |
+| Shift+click on a portrait | remove the unit from the group |
+| Click on a passenger | unload only this one |
+
+Units which stand close together keep their formation on the way. A click into the middle of the group gathers them.
+Units which are sent to a unit of their own side follow it, until it does something else than to walk or to wait.
+
+Units board a transport with a click onto it, the transport unloads everybody at the coast with the key U. Its passengers
+are shown in the info box.
 
 Later missions add more units, buildings and upgrades of the hall and the tower. Each mission offers what the original
 allows there.
 
 While a mission runs the mouse is kept inside of the window, move it to a border to scroll. Menus and dialogs (F10)
 release it, as does switching to another program.
+
+## Statistics
+
+A victory or a defeat leads to the statistics of the full version. Every destroyed unit and building of somebody else gives
+points, a victory 500 more. The score of a campaign grows from mission to mission and decides about the rank, cheats
+spoil it. "Weiter", Return, Escape or Space goes on: after a victory with the next mission, after a defeat with the same
+one and its old score, after an own scenario or a match with the main menu. The shareware skips this screen.
+
+## Saving and loading
+
+The full version saves a game with F11 or the game menu, also after a victory. Type a name or pick an entry of the list
+to replace it. Games are loaded with F12, the game menu or "Spiel laden" of the menu for one player. There is room for 32
+of them, the newest one comes first. Missions and own scenarios can be saved, matches of the multiplayer cannot.
+
+The files `save1.sav` to `save32.sav` lie in the directory of the settings. They are not compatible with those of the
+original game, and a new version of the engine may not be able to read old ones. Such files and damaged ones are not
+listed or are refused.
 
 ## Cheats
 
@@ -126,13 +186,26 @@ Not available yet: `deck me out` (all upgrades), and because the engine does not
 
 ## Own scenarios
 
-"eigenes Szenario" of the menu for one player (full version only) starts one of the 28 built in scenarios against up to
+"eigenes Szenario" of the menu for one player (full version only) starts one of the 28 built in scenarios or a map of your own against up to
 seven computers. Side, resources, landscape, starting units and the number of opponents can be chosen. All computers
 work together against the player: they found a town, research upgrades, build ships and flying units and attack. Their
 magicians cast the spells they know. They do not yet carry troops over the water.
 
 Blacksmith, lumber mill, foundry and church research upgrades. The buttons of the units change with the weapons and
 shields, the yellow numbers show what has been gained.
+
+### Maps of your own
+
+Choose "eigenes Szenario" as type in the window which selects the scenario, for one player and in the lobby of the multiplayer.
+It lists all map files (`*.PUD`) of these places, each with and without a subdirectory `maps`:
+
+1. the preferences directory, for example `~/Library/Application Support/echoes/war2/maps/` on macOS
+2. the directory of the game data and the one above `DATA`
+
+The list is read again whenever the window opens. If a file name exists several times the first one counts. Files which are
+damaged, not square, or have less than two start positions are left out. A saved game contains its map, so the file can be
+removed later. Maps of the expansion "Beyond the Dark Portal" have not been tested, its landscape and units are missing.
+Only units of players who take part are used, a map with a story of its own does not work like in the original.
 
 ## Multiplayer
 
@@ -145,10 +218,10 @@ a way to connect:
   and join it, or open a new one.
 
 The direct cable connection of the original has been dropped. In the lobby the host picks one of the 28 built in
-scenarios, closes or frees places, removes players and sets fog of war, resources, landscape, positions and starting
+scenarios or a map file, which is sent to the others when the game starts. The host also closes or frees places, removes players and sets fog of war, resources, landscape, positions and starting
 units. Everybody chooses an own side. The game starts when all players are ready.
 
-Maps of your own (`*.PUD`) can be played from the command line, the match starts when all players have joined:
+A match can be started from the command line too, it begins when all players have joined:
 
 ```sh
 ./war2 DOS --host ALAMO.PUD --players 3
@@ -163,8 +236,8 @@ tried on one machine.
 
 ## Not yet there
 
-Saving and loading, the hotkey help, the credits, the intro videos of the CD, patrol, stand
-ground, repair, splash damage, submerged submarines and the goals of the missions after the third one. The "Warcraft I" mouse control is a guess: the right button gives no
+The videos of the CD (intro and endings) are missing. Towns of allies wait until they
+are rescued, they do not work on their own. The "Warcraft I" mouse control is a guess: the right button gives no
 orders there.
 
 ## License

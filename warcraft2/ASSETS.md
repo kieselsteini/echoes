@@ -49,7 +49,9 @@ All graphics use 8 bit palette indices.
 
 768 bytes: 256 × (red, green, blue) with 6 bits each, as for the VGA hardware.
 
-In the game palette the four entries starting at 208 are the color of player 0. Player `p` uses the four entries starting at `208 + 4 × p`.
+In the game palette the four entries starting at 208 are the color of player 0. Player `p` uses the four entries starting at `208 + 4 × p`,
+but player 7 is yellow and uses 12 to 15 (table in `WAR2.EXE`). The dots of the minimap use the entries 208, 1, 216, 220, 224, 228, 255 and 2,
+250 for the own units and 251 for neutral ones. Rescued units and corpses keep their color.
 
 ### Picture
 
@@ -212,8 +214,13 @@ The data is organized as one table per property, indexed by the unit type:
 | 4206 | u8 | weapon upgrades count for the unit |
 | 4316 | u8 | armor upgrades count for the unit |
 | 4646 | u8 | ticks between two losses of units which do not live forever |
+| 4426 | u8 | missile, see "Missiles", `0x1D` for none |
+| 4536 | u8 | 0 land, 1 air, 2 sea |
+| 4756 | u8 | importance of a building for the repairs of a computer |
 | 4866 | u8 | action of the right mouse button, only for the 58 units: 1 attack, 2 move, 3 harvest, 4 haul oil, 5 demolish, 6 sail |
-| 5254 | u32 | flags: bit 0 land, 1 flying, 3 ship, 5 building, 8 worker, 12 hall, 15 undead, 17 magician, 19 can attack, 27 can be healed |
+| 4924 | u16 | points for the player who destroys it |
+| 5144 | u8 | what it can attack: 1 land, 2 sea, 4 air |
+| 5254 | u32 | flags: bit 0 land, 1 flying, 3 ship, 5 building, 6 submerged, 7 finds submerged ships, 8 worker, 10 transport, 11 platform, 12 hall, 14 attacks the ground, 16 building at the coast, 15 undead, 17 magician, 19 can attack, 27 can be healed |
 
 ## Upgrade data
 
@@ -342,6 +349,10 @@ The layouts in `REZDAT.WAR` are records of 72 bytes. Record 0 describes the scre
 
 The other fields are not used.
 
+In the German full version the texts of the layouts 42 to 75 are in the table of `STRDAT.WAR` whose number is smaller
+by 37, for example table 26 for layout 63 (save). Entry 0 is the name of the window, the others follow the records. The
+texts of the questions and errors of the save windows are the entries 21 to 25 of table 40.
+
 ## Videos
 
 The videos are standard Smacker files (`SMK2`).
@@ -436,11 +447,13 @@ starts a loop and controller 117 ends it.
 |------|----------|--------------------------|
 | 0, 1 | battle of the humans | 0 compared with the sound of a video |
 | 4, 5 | battle of the orcs | 4 compared with the sound of a video |
-| 9, 10 | victory of the humans, of the orcs | guess |
-| 11 | defeat | guess |
+| 8, 9 | statistics after a defeat, humans and orcs | `WAR2.EXE` |
+| 10, 11 | statistics after a victory, humans and orcs | `WAR2.EXE` |
+| 3, 7 | last words of the campaign, humans and orcs | `WAR2.EXE` |
 | 15 | briefing of the humans | compared with the sound of a video |
 | 16 | briefing of the orcs, menus | compared with the sound of a video |
-| 8, 14 | not used | unknown |
+| 2 | credits | `WAR2.EXE` |
+| 14 | last video, the engine uses it for the cheat `disco` | `WAR2.EXE` |
 
 The instruments are not part of the archives but of the sound driver `DRIVERS/WARCRAFT.AD` (the same as
 `WARCRAFT.OPL`): an index of `u8 patch`, `u8 bank`, `u32 offset` which ends with `0xff`, and at each offset
@@ -461,6 +474,11 @@ Analyzed with the German version 1.0. The archives start with `0x19` and have mo
 | layouts: main menu, campaign | 33, 34 | 41, 43 |
 | layouts: game menu, end menu, question | 38, 40, 45 | 44, 46, 51 |
 | layouts: help, options, sound, preferences, speed, tips | | 45, 47, 48, 49, 50, 77 |
+| layouts: victory, defeat | | 57, 58 |
+| layouts of the statistics for up to 2, 4, 6 and 8 players | | 59 … 62 |
+| pictures of the statistics (`MAINDAT.WAR`): victory of humans and orcs, defeat of both | | 359 … 362, palettes 363 … 366 |
+| last words of the campaign, humans and orcs (`REZDAT.WAR`) | | 29, 30, palettes 31 and 32, layout 90, text table 92 |
+| layouts: save, load, load from the menu, question with two answers | | 63, 64, 65, 68 |
 | book of the humans and its palette (`REZDAT.WAR`) | 20, 19 | 28, 27 |
 | book of the orcs and its palette (`MAINDAT.WAR`) | 321, 319 | 370, 368 |
 | maps of the acts, human and orc in turns (`REZDAT.WAR`) | | 19 … 26, palettes 17 and 18 |
@@ -478,10 +496,10 @@ slider at 35 and 38, its knob at 40 and its track at 44.
 `SFXDAT.SUD` is an archive like the others. Entry 0 has the size of every sound, entry 1 the name of every sound
 (pairs of a category and a name, both zero terminated), and entry *n* + 2 is the sound *n* as a WAV file (8 bit,
 11025 Hz, mono). `MAINDAT.WAR` 432 is the click of a button, 433 and 434 (22050 Hz) are the sounds of an act for humans and orcs
-(433 found in a video, 434 *(assumed)*).
+(433 found in a video, 434 *(assumed)*), 435 is a counting number of the statistics and 436 a new column of them.
 
 The narrator of the briefings is in `SNDDAT.WAR` of the CD (22050 Hz, 8 bit): entry 0, 47 and 48 are dialogs, 2 and 3
-have other speech *(not identified)*, 4-45 are the briefings, first those of the human campaign, then those of the
+are the last words of the campaign of the humans and of the orcs, 4-45 are the briefings, first those of the human campaign, then those of the
 orcs, long texts are split into two entries. The assignments follow from the lengths of the recordings; entry 4 was found in a
 video and samples of both campaigns have been checked by ear.
 
@@ -506,6 +524,54 @@ wall, separated by empty entries. Hit points and armor are those of the unit typ
 
 `MAINDAT.WAR` 339 (arrow, five directions) and 340 (axe, three phases of five directions) in the full version,
 *(assumed)* 290 and 291 in the shareware version.
+
+The rules have been read from `WAR2.EXE`. The missile *n* of the unit data has the sprite 324 + *n*:
+
+| Missile | Used by | Pixels per tick | Shortest way |
+| --- | --- | --- | --- |
+| `07` | battleship, juggernaught | 12 | 2 tiles |
+| `0D`, `0E` | catapult, ballista | 8 | 3 tiles |
+| `18` | destroyer, cannon tower | 16 | 2 tiles |
+| `01`, `02` | gryphon rider, dragon | 12, near the target 6 | |
+
+- The first three kinds fly to a point up to 4 pixels away from the target and do not turn. They fly at least the shortest
+  way, so what stands too close is not hit.
+- At the end they hurt all units near to that point but the one which has fired, those of its owner too. The longer side
+  of the distance to the middle of a unit counts: up to 22 pixels the whole damage, up to 42 pixels a quarter of it. Armor
+  is subtracted, then between half and all of the rest is taken. A wall on the tile gets the whole damage, the four next to it a quarter.
+- Only missile `18` hurts flying units, and only if it was aimed at one.
+- Hammers and the breath of dragons fly on behind the target and explode three times. Their damage is
+  calculated for the target, the armor of the others does not count.
+- The other missiles hit a single unit.
+- Explosions: `15` for catapults (6 pictures of 2 ticks), `1A` for cannons and `19` for the smoke of their shot
+  (4 pictures of 3 ticks), `17` for all others (16 pictures of 3 ticks).
+
+"Attack ground" belongs to the units with bit 14 of the flags. It goes on until there is another order. These units do not start a
+fight on their own if friends stand next to the target: none for a human player, up to two for a computer.
+
+## Submarines
+
+Units with bit 6 of the flags are only seen by their owner and by players who have a unit with bit 7 at most 6 tiles away
+(submarine, turtle, flying machine, zeppelin and the towers). An attack does not give them away. They only hit ships, platforms and
+buildings at the coast. A computer whose unit is hit by one sends its closest flying unit or submarine there.
+
+## Heroes, runestone and walls
+
+The heroes share sprites with other units, only their icons differ. Magicians among them use the spells of their kind.
+
+| Type | Hero | Looks like | Icon |
+| --- | --- | --- | --- |
+| 49 | Cho'gall | ogre, knows all spells of the ogre-magi | 36 |
+| 50 | Lothar | knight | 32 |
+| 51 | Gul'dan | death knight | 33 |
+| 52 | Uther Lightbringer | paladin | 34 |
+| 53 | Zuljin | axethrower | 35 |
+
+- 16 and 17 are workers which only move, stop and fight. No map contains them, see "Goals of the missions".
+- The runestone (102) has the sprite 181 *(chosen by its look)*.
+- Walls (103, 104) are units while a worker builds them, then they become a part of the map. The button exists only in
+  multiplayer matches and needs bit 31 of the `ALOW` section. The sprites 164 and 165 are *(assumed)*.
+- 20 to 25, 34 to 37, 44, 46 to 48 and 54 have no name and are not used by any map.
 
 ## Minimap
 
@@ -540,6 +606,37 @@ those of the winter, the forest and wasteland ones are 42 entries before them (s
 tower and temple of the damned 76, the dark portal 167 has only one look). Missiles around the arrow (339): 324
 lightning, 325 hammer, 326 dragon breath, 328 flame of daemons, 334 death knight, 338 bolt, 341 torpedo, 350 rock of a
 catapult, 353 the shadow of flying units. These assignments were made by looking at the pictures *(assumed)*.
+
+## Goals of the missions
+
+The goals are part of `WAR2.EXE`, a table has one of them for each map of the campaign:
+
+| Mission | Humans | Orcs |
+| --- | --- | --- |
+| 1 | four farms and a barracks | the same |
+| 2 | a rescued unit in the circle of power | the hero in the circle |
+| 3 | four oil platforms | the same |
+| 4, 5 | destroy everybody | destroy everybody |
+| 6 | destroy everybody | the hero in the circle |
+| 7 | no other player has a refinery | destroy everybody |
+| 8 | destroy everybody and own a castle | own the runestone, nobody else has a castle |
+| 9 | the hero in the circle | a shipyard and a fortress on the land of the circle |
+| 10 | four rescued units in the circle | destroy everybody |
+| 11 | rescue somebody, then destroy everybody | destroy everybody |
+| 12 | no other player has transports, platforms or shipyards | destroy everybody |
+| 13, 14 | destroy everybody; destroy the portal | destroy everybody |
+
+- "Destroy everybody" means the players 0 to 7 without buildings and units. Tankers, transports, flying machines and
+  zeppelins may be left. Units which have not been rescued count too.
+- The mission is lost without units, if nothing is being built or trained and there is neither 400 gold nor a building
+  which trains units. It is also lost if not enough units for the circle are left, or if the runestone is destroyed.
+- `REGM` has a `u16` for every tile with the number of its piece of land. The ninth mission of the orcs compares it with the circle.
+- Owners in `OWNR`: 6 waits to be rescued and is left alone by everybody, 7 also waits but fights against the computers.
+  A unit joins the player when one of his units stands next to it. A town hall brings all units of its owner along.
+- Humans 8: the peasants of player 4 become type 16 and are enemies of everybody, also of the peasants of player 2.
+- Humans 10: the peasants of player 4 become type 16 too, but can be rescued.
+- Humans 13: Lothar cannot be rescued. He is killed by the orcs around him, before that the mission cannot be won.
+- The sounds 94 and 95 belong to a rescue, 96 and 97 to the arrival in the circle *(assumed by their names)*.
 
 ## What a mission allows
 
@@ -651,6 +748,55 @@ The sounds are the resources 98 to 114 of `SFXDAT.SUD`.
 The radius of the places shown by holy vision (9 tiles) and how long they are shown (100 ticks) are *(assumed)*. The computers use the conditions of the original,
 but look for a target once per second, and try again after 30 seconds if they could not reach it *(assumed)*. The rules of
 invisible casters have been left out.
+
+## Patrol, stand ground and repair
+
+Read from `WAR2.EXE`:
+
+- Patrol (order `0x05`) goes back and forth between the target and the place where it was ordered. A unit which meets an
+  enemy attacks it (order `0x0c`) and stops afterwards, the patrol is not continued.
+- Stand ground (orders `0x0d` and `0x0e`) only looks for enemies within the range of the weapon and never moves.
+- Repair (order `0x1b`) works for buildings and transports. Each stroke of a worker gives 4 hit points, every second one on the
+  same target costs one gold and one lumber. A right click on a damaged own building repairs it, unless the worker carries
+  goods to it. The sound of the strokes is *(assumed)*.
+- Computers repair finished buildings but oil platforms below 3/4 of their hit points, the most important one first (offset
+  4756 of the unit data), unless a soldier of an enemy stands close to it. Up to (workers - 1) / 2 + 1 workers do this at the
+  same time. Below 200 gold and 100 lumber only halls are repaired. The original asks each worker when it is free, the engine
+  sends the closest one once per second *(assumed)*.
+
+## Statistics
+
+The rules come from `WAR2.EXE`, the texts and positions from the layouts 59 to 62 of `REZDAT.WAR` and the tables 22 to 25 of
+`STRDAT.WAR`. Table 25 has no text for a button because layout 62 has none. The records are found by their numbers:
+
+| Number | Content |
+|--------|---------|
+| -2 | button |
+| 1, 2, 3 | outcome, rank, score; 68, 69, 70 are their headings |
+| 4 … 11 | names of the players, the own one comes first |
+| 12 … 67 | eight numbers each: units, buildings, gold, lumber, oil, kills, razings |
+| 71 … 77 | headings of these columns |
+
+- Units and buildings are those which are left and those which have been lost. Kills and razings count for the player who
+  destroys something of another one, together with the points of the unit data. A victory gives 500 points.
+- The score of a campaign is the sum of all missions. A defeat brings back the score of the start of the mission.
+- The numbers appear one after the other, 15 steps apart. A step is 4 ticks of the original's timer, the engine takes 1/15
+  second *(assumed)*. A column counts up by 1/40 of its highest value per step, the score by 1/10.
+- The bars are relative to the highest value of the column. The colors of the players 0 to 7 are the entries `F0`, `F1`,
+  `F7`, `F4`, `F3`, `F6`, `F2`, `F5` of the palette.
+- Table 58 has 19 ranks for humans and orcs in turns, entry 38 for cheaters, 39 for a defeat and 40 for a victory. The rank
+  is the first one whose limit is higher than the score: 2000, 5000, 8000, 18000, 28000, 40000, 55000, 70000, 85000, 105000,
+  125000, 145000, 165000, 185000, 205000, 230000, 255000, 280000, 300000.
+- Table 40 has the names of the nations from entry 43 on, 31 to 33 are "you", "enemy" and "allied".
+
+## Hotkeys and credits
+
+- The list of hotkeys is layout 86 of `REZDAT.WAR` with the pictures 11 (humans) and 12 (orcs), its buttons and title are in table 47
+  of `STRDAT.WAR`. Table 59 has the lines, 13 of them make a page.
+- The credits are the only entry of table 57. They move through record 2 of layout 84 over the book of the human briefing
+  (picture 28), the button is in table 56. After the last words of a campaign they follow on the same picture.
+- Lines of moving texts are 17 pixels of the font and a gap apart: 12 pixels for briefings and last words, 8 for the credits. A
+  tab goes to the next multiple of twice the width of the font (its byte 6).
 
 ## Multiplayer menus
 

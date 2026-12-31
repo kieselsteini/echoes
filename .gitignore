@@ -2,6 +2,7 @@
 victory/victory
 warcraft1/war1
 warcraft2/war2
+warcraft2/tests/build/
 
 # original game data used during development
 warcraft2/DOS/
