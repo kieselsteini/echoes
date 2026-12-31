@@ -38,6 +38,8 @@ The pictures show the German full version.
 - Dwarven demolition squads and goblin sappers, which blow holes into walls, forests and rocks
 - Statistics with score and rank after each game, then the next mission up to the last words of the campaign
 - Saving and loading with the windows of the original
+- The demo of the full version: computers fight each other when nobody touches the main menu for 20 seconds
+- Screenshots as PNG files
 - The list of hotkeys (Ctrl+H) and the credits
 - Sound effects, FM-synthesized music and the own voices of all units, which lose their patience when they are clicked too often. Animals do not survive it
 - Damaged buildings burn
@@ -119,10 +121,13 @@ The left button selects units and presses buttons, the right button gives orders
 | Alt+M, Alt+S | music, sound effects on / off |
 | Ctrl+M, Ctrl+S | sound settings; on / off outside of a game and in the shareware version |
 | F11, F12 | save, load (full version, during a game) |
+| Print, Cmd+P or Windows+P | save a screenshot |
 | Alt+Return | fullscreen (F11 too outside of a game and in the shareware version) |
 
+Screenshots are `screen00.png`, `screen01.png` and so on in the preferences directory, always with 640x480 pixels.
+
 In a game of the full version Alt works like Ctrl for all of them but M and S. The shareware version only has the arrow keys,
-F10, Return, the keys for the sound and those for fullscreen.
+F10, Return, the keys for the sound, for fullscreen and for screenshots.
 
 | Mouse | Action |
 |-------|--------|
@@ -274,7 +279,7 @@ name, other names take the remaining ones. A match which has been loaded cannot 
 
 ## Not yet there
 
-The videos of the CD (intro and endings) are missing. Towns of allies wait until they
+The videos of the CD (intro and endings) are missing, the demo goes on with the next fight instead of the intro. Towns of allies wait until they
 are rescued, they do not work on their own. The "Warcraft I" mouse control is a guess: the right button gives no
 orders there.
 

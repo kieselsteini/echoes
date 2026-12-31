@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
 			count++;
 			if (wx < 0 && ((is_ground(x, y + 1) && is_free(x, y + 1)) && wall_at(x - 1, y) && wall_at(x + 1, y))) { wx = x; wy = y; }
 		}
-		printf("race %d: %d enemy walls, hp %d armor %d, target %d,%d\n", race, count, g->wall_hp[1 - race], g->wall_armor[1 - race], wx, wy);
+		printf("race %d: %d enemy walls, target %d,%d\n", race, count, wx, wy);
 		if (wx < 0) { failed++; continue; }
 		memset(g->explored, 1, sizeof(g->explored));
 		for (int shooter = 0; shooter < 2; shooter++) {
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
 			char n[32]; bool damaged = false;
 			for (int k = 0; k < 6000 && wall_at(tx, ty); k++) {
 				update_game();
-				if (!damaged && g->wall_damage[ty * g->width + tx] * 2 >= g->wall_hp[1 - race]) { damaged = true; snprintf(n, sizeof(n), "wa%d%da.ppm", race, shooter); save(n); }
+				if (!damaged && g->wall_damage[ty * g->width + tx] >= WALL_CRACKS) { damaged = true; snprintf(n, sizeof(n), "wa%d%da.ppm", race, shooter); save(n); }
 			}
 			for (int k = 0; k < 30; k++) update_game();
 			snprintf(n, sizeof(n), "wa%d%db.ppm", race, shooter); save(n);

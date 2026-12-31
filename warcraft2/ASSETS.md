@@ -211,6 +211,7 @@ The data is organized as one table per property, indexed by the unit type:
 | 3436 | u8 | reaction range, computer |
 | 3546 | u8 | reaction range, person |
 | 3656 | u8 | armor |
+| 3876 | u8 | importance as a target, see "Fights" |
 | 3986 | u8 | basic damage |
 | 4096 | u8 | piercing damage |
 | 4206 | u8 | weapon upgrades count for the unit |
@@ -589,7 +590,24 @@ middle of the building and the speed of 4 ticks per picture are *(assumed)*.
 Walls are tiles: `0x08xy` and `0x09xy` are walls of the humans and orcs, `x` depends on the neighbouring walls
 (0 … 13) and selects the tile group `0x80 + x` or `0x90 + x`. The groups `0x09`, `0x0A` hold a single block and
 `0x0B`, `0x0C` a wall which is surrounded by walls. Every group contains the intact, the damaged and the destroyed
-wall, separated by empty entries. Hit points and armor are those of the unit types 103 and 104.
+wall, separated by empty entries.
+
+The hit points and the armor of the unit types 103 and 104 only count while a worker builds the wall. `WAR2.EXE` counts cracks
+for each tile afterwards: every hit adds a quarter of its damage, at least 1. With 20 of them the wall looks damaged and the
+count starts again, with another 20 it falls. So a wall stands about 160 points of damage.
+
+## Fights
+
+Rules from `WAR2.EXE`:
+
+- Damage of a unit is (basic damage - armor, at least 0) + piercing damage, bloodlust doubles it. Then between half and all of it is taken.
+- Upgrades of swords, axes of grunts, catapults and ship cannons are added to the basic damage, so armor stops them. Those of arrows and
+  throwing axes are piercing. Elven rangers with marksmanship ignore the armor completely, although the panel shows +3.
+- A unit looks for the target with the most points: `0x20000` for what can fight and is in reach, `0x30000` if that flies or is submerged,
+  `0x10000` for what can fight farther away, nothing for the rest. The importance of the unit data is added and a quarter of
+  the square of the distance subtracted. A new target replaces the old one only if it has more points.
+- Units which fight on their own and all units of computers look again while they fight. An attack which a player has ordered goes on.
+- Guard towers shoot every 60 ticks, cannon towers every 150.
 
 ## Missiles
 
@@ -655,7 +673,6 @@ Every point shows one pixel of the terrain: the one at 7, 6 of its part of the t
 - opcode `02` of the animation scripts
 - the second list and some variables of the computer player scripts
 - the other fields of the screen layouts
-- the other three tilesets and the data of the full version
 
 ## Water, animals and building sites
 
@@ -664,7 +681,9 @@ Observed in a video of the original:
 - The water moves by rotating ranges of the palette of the tileset: 38-47 and 240-244 one step every 200 ms, the
   colour of an entry moves to the next one. 48-56 must not be rotated, the rocks use them.
 - Ships which lie still are drawn one pixel higher every second interval of about 1.7 s.
-- Frame 2 of an oil platform is shown while a tanker is inside of it.
+- Frame 2 of an oil platform is shown while a tanker is inside of it, frame 1 of a gold mine while a worker is (`WAR2.EXE`).
+- A hall or tower which is upgraded is drawn with frame 1 of the next building, the half finished one (`WAR2.EXE`).
+- Idle units on land without catapults get a random byte about every 5 ticks: 0 turns them one step to the left, 1 to 3 to the right (`WAR2.EXE`).
 - Unit 57 is the animal of the tileset: sprite 64 sheep (forest), 66 seal (winter), 65 pig (wasteland), icon 115.
 
 ## Units of the later missions
@@ -891,6 +910,13 @@ shared victory and nobody is an enemy of somebody else in either direction. Up t
 below the other from 186,26 on as "name - text".
 
 The 28 built in scenarios are the maps 220 to 247 of `MAINDAT.WAR`. Their start positions are the units 94 and 95.
+
+## Demo
+
+The maps 248 to 251 of `MAINDAT.WAR` in the full version are fights between two computers on 32x32 tiles. `WAR2.EXE` starts them when
+nobody has touched the main menu for 600 ticks. Each one runs for 1400 ticks with speed 4, then the intro follows (video 1) and after it
+the next map, until a key or a button is pressed. The whole map can be seen, the camera stays at the start position of
+the first computer. Resources and texts are not drawn, and there are no goals.
 
 ## The grid of ships, flyers and catapults
 

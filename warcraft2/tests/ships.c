@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
 		// mission 3: shipyard, tanker, platforms, oil
 		state.mission = 2; start_map(mission_map(race), race); set_screen(SCREEN_GAME);
 		for (int i = 0; i < PLAYERS; i++) g->computer[i].active = false;
-		for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner != g->player && g->unit[i].owner != NEUTRAL) remove_building(i);
+		for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner != g->player && (g->unit[i].owner != NEUTRAL || g->unit[i].type == UNIT_CRITTER)) remove_building(i);
 		memset(g->explored, 1, sizeof(g->explored));
 		int patches = 0; for (int i = 0; i < g->units; i++) patches += g->unit[i].used && g->unit[i].type == UNIT_PATCH;
 		CHECK(patches >= 4);

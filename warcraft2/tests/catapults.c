@@ -28,7 +28,7 @@ int main(int c, char **v) { (void)c;
 		research(mill, 3); tick(300); CHECK(g->unit[archer].type == 18 + race && g->unit[archer].hp == info(18 + race)->hp); sel(mill); CHECK(cmd(3) && cmd(4) && cmd(5)); shot(race ? "up_mo.ppm" : "up_m.ppm");
 		sel(barracks); if (!g->unit[barracks].train) { CHECK(cmd(1) == 6 + race); shot(race ? "up_bo.ppm" : "up_b.ppm"); }
 		research(mill, 3); tick(300); research(mill, 4); tick(300); research(mill, 5); tick(300); sel(mill); CHECK(!state.ui.command[3].command && !state.ui.command[5].command);
-		sel(archer); const unit_t *a = &g->unit[archer]; CHECK(level_of(a) == 7 && extra_range(a) == 1 && extra_sight(a) == 3 && extra_damage(a) == (race ? 2 : 5)); shot(race ? "up_no.ppm" : "up_n.ppm");
+		sel(archer); const unit_t *a = &g->unit[archer]; CHECK(level_of(a) == 7 && extra_range(a) == 1 && extra_sight(a) == 3 && extra_damage(a) == 2 && is_marksman(a) == !race); shot(race ? "up_no.ppm" : "up_n.ppm");
 		if (race) { g->unit[archer].hp = 10; tick(TICK_RATE * 5); CHECK(g->unit[archer].hp == 15); }
 		research(church, 0); tick(300); CHECK(g->unit[knight].type == 12 + race); sel(barracks); CHECK(cmd(3) == 10 + race); sel(knight); shot(race ? "up_ko.ppm" : "up_k.ppm");
 		int n = 0; for (int i = 0; i < g->units; i++) n += g->unit[i].used && g->unit[i].type == 18 + race; CHECK(n == 2);

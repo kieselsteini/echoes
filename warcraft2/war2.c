@@ -83,14 +83,14 @@ enum {
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 15,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 16,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
 	SCENARIOS = 28, SCENARIO_MAP = 220, SCENARIO_TEXT = 22, // built in maps of the full version and their names
 	STR_SCENARIOS = 63, STR_CONNECT = 5, STR_GAMES = 38, STR_SETUP = 44, STR_VALUES = 45, STR_NAME = 51, STR_SCENARIO_DIALOG = 62,
 	REZ_SETUP = 15, SPOTS_MAX = 96, MAP_NAME_WIDTH = 270,
-	SAVE_VERSION = 4, // has to change with the meaning of the saved data, its size is checked too
+	SAVE_VERSION = 5, // has to change with the meaning of the saved data, its size is checked too
 	SAVE_SLOTS = 32, SAVE_NAME = 32, // as in the original, the name includes its end
 	STR_SAVE = 26, STR_LOAD = 27, REZ_LAYOUT_SAVE = 63, REZ_LAYOUT_LOAD = 64, REZ_LAYOUT_LOAD_MENU = 65, REZ_LAYOUT_QUESTION = 68, STR_QUESTION = 31,
 	REZ_LAYOUT_STATS = 59, STR_STATS = 22, RES_STATS = 359, RES_STATS_PAL = 363, // the layouts for 2, 4, 6 and 8 players, victory and defeat
@@ -126,6 +126,7 @@ enum {
 	FORMATION_MAX = 3, // tiles between the units of a group which keep their formation
 	MARK_TICKS = 13, // how long the cross of an order is visible
 	FLASH_TICKS = 8, // the frame of a target is shown twice for this time
+	DEMO_MAP = 248, DEMO_MAPS = 4, DEMO_WAIT = 600, DEMO_TICKS = 1400, DEMO_SPEED = 4, // only in the full version
 	FADE_TICKS = 12, // time until a new screen is completely visible
 	CHOP_TICKS = 50 * 25, // a tree needs 50 strokes of the axe, each one takes 25 ticks
 	CHEAT_SPEED = 10, // factor of the faster building
@@ -147,7 +148,7 @@ enum {
 	LOOK_SITES = 110, // the building sites follow the units in the table of the pictures
 	UNIT_CRITTER = 57, // sheep, seals and pigs
 	UNIT_TRANSPORT = 28, UNIT_GRYPHON = 42, UNIT_DRAGON = 43, UNIT_DAEMON = 56, UNIT_PORTAL = 101, UNIT_RUNESTONE = 102,
-	CARGO_MAX = 6, TOWER_RELOAD = 60, SHADOW_DEPTH = 32, // pixels of the shadow below a flyer
+	CARGO_MAX = 6, TOWER_RELOAD = 60, CANNON_RELOAD = 150, SHADOW_DEPTH = 32, // pixels of the shadow below a flyer
 	DETECT_REACH = 6, // tiles, how far submerged ships are found
 	SHORE_REACH = 3, // tiles of the coast lie between a ship and the land
 	UNIT_PATCH = 93, UNIT_CIRCLE = 100, // oil and the circle of power
@@ -349,6 +350,7 @@ typedef struct unit_t {
 	uint8_t strokes; // of the hammers which have not been paid yet
 	uint8_t blocked; // calls until a way is searched again after a failure
 	int16_t invisible, armored, bloodlust, haste, shield; // ticks until a spell ends, a negative haste is a slow unit
+	bool eager; // it has started the fight on its own and turns to more important enemies
 } unit_t;
 
 // a button for the selected units
@@ -552,6 +554,11 @@ static struct state_t {
 		int page; // of the list of hotkeys
 		bool direct; // a dialog has been opened by a hotkey and not from a menu
 	} ui;
+	struct { // runs when nobody touches the main menu
+		bool active;
+		int idle; // ticks without any input
+		int next; // maps and the intro take turns
+	} demo;
 	struct { int unit[SELECT_MAX], age; } group[GROUPS_MAX]; // the last selections, index + 1 of their units or 0
 	int group_age;
 	int mark[3][2]; // places of the map which are remembered with the function keys
@@ -596,11 +603,11 @@ static struct state_t {
 		effect_t effect[EFFECTS_MAX];
 		trap_t rune[RUNES_MAX];
 		uint32_t spells[PLAYERS]; // which ones a player knows
-		int wall_hp[2], wall_armor[2];
+		int unused[4]; // the walls of older saves had hit points
 		bool rescue[16]; // the units of these players wait to be rescued
 		bool ally[16], rebel[16]; // allies fight against the computers, rebels against everybody
 		int goal, needed, arrived, heroes, freed; // of the mission, and what has been done for it
-		uint8_t wall_damage[MAP_MAX * MAP_MAX];
+		uint8_t wall_damage[MAP_MAX * MAP_MAX]; // cracks, see WALL_CRACKS
 		int selected, select[SELECT_MAX];
 		int page, place, targeting, spell, dialog; // state of the command buttons
 		int question; // texts of the question which is asked
@@ -1720,6 +1727,7 @@ typedef struct info_t {
 	int missile, targets; // kind of the missile and what can be attacked: 1 land, 2 sea, 4 air
 	int points; // for the player who destroys it
 	int annoy; // the computers repair the most important buildings first
+	int threat; // enemies with a high value are attacked first
 	int decay; // ticks between two losses of a unit which does not live forever
 } info_t;
 
@@ -1843,10 +1851,6 @@ static void load_unit_data(const blob_t chunk) {
 	blob_t d = res(ARC_MAIN, RES_UNIT_DATA);
 	if (chunk.size > 2 && !rd16(chunk, 0)) d = (blob_t){ chunk.data + 2, chunk.size - 2 };
 	if (d.size < UNIT_DATA_SIZE) fail("The unit data is damaged");
-	for (int i = 0; i < 2; i++) {
-		state.game.wall_hp[i] = SDL_clamp((int)rd16(d, 1676 + (size_t)(UNIT_WALL + i) * 2), 1, 255);
-		state.game.wall_armor[i] = (int)rd8(d, 3656 + UNIT_WALL + (size_t)i);
-	}
 	for (int i = 0; i < (int)SDL_arraysize(INFO); i++) {
 		info_t *u = &INFO[i];
 		const size_t t = u->type;
@@ -1868,6 +1872,7 @@ static void load_unit_data(const blob_t chunk) {
 		u->arms = rd8(d, 4206 + t) != 0;
 		u->plates = rd8(d, 4316 + t) != 0;
 		u->decay = (int)rd8(d, 4646 + t);
+		u->threat = (int)rd8(d, 3876 + t);
 		u->annoy = (int)rd8(d, 4756 + t);
 		u->points = (int)rd16(d, 4924 + t * 2);
 		u->missile = (int)rd8(d, 4426 + t);
@@ -1951,9 +1956,23 @@ static int armor_steps(const unit_t *u) { return unit_info(u)->plates ? steps_of
 // what the upgrades add to the values of a unit
 static int extra_damage(const unit_t *u) {
 	const int kind = weapon_kind(u->type), step = kind == UP_CANNONS ? 5 : kind == UP_SIEGE ? 15 : kind == UP_ARROWS ? 1 : 2;
-	return weapon_steps(u) * step + (u->type == UNIT_RANGER && has_upgrade(u->owner, UP_MARKSMEN) ? 3 : 0);
+	return weapon_steps(u) * step;
 }
 static int extra_armor(const unit_t *u) { return armor_steps(u) * (is_naval(u->type) ? 5 : 2); }
+static bool is_marksman(const unit_t *u) { return u->type == UNIT_RANGER && has_upgrade(u->owner, UP_MARKSMEN); }
+
+// The damage of a unit against an armor. Better arrows and axes always pierce it, all other weapons have to get through
+// with their upgrades. Nothing stops the arrows of a trained marksman.
+static int might_of(const unit_t *u, const int armor) {
+	const info_t *from = unit_info(u);
+	const bool arrows = weapon_kind(u->type) == UP_ARROWS;
+	int basic = from->basic + (arrows ? 0 : extra_damage(u)), pierce = from->pierce + (arrows ? extra_damage(u) : 0);
+	if (is_marksman(u)) { pierce += basic; basic = 0; }
+	const int rage = u->bloodlust ? 2 : 1;
+	return SDL_min(SDL_max(basic * rage - armor, 0) + pierce * rage, 255);
+}
+// a hit takes between a half and all of the damage
+static int vary(const int power) { const int half = (power + 1) / 2; return half + sim_rand(half + 1); }
 static int extra_range(const unit_t *u) { return elite_upgrade(u, UP_LONGBOW); }
 static int extra_sight(const unit_t *u) { return elite_upgrade(u, UP_SCOUTING) ? 3 : 0; }
 static int range_of(const unit_t *u) { return unit_info(u)->range + extra_range(u); }
@@ -2238,7 +2257,7 @@ static int add_unit(const int type, const int owner, const int x, const int y) {
 }
 
 static void set_order(unit_t *u, const int order, const int x, const int y, const int target) {
-	u->order = (uint8_t)order; u->tx = (int16_t)x; u->ty = (int16_t)y; u->target = (int16_t)target; u->timer = 0; u->wait = 0; u->blocked = 0;
+	u->order = (uint8_t)order; u->tx = (int16_t)x; u->ty = (int16_t)y; u->target = (int16_t)target; u->timer = 0; u->wait = 0; u->blocked = 0; u->eager = false;
 }
 
 // The statistics show how many units a player had, which are the living and the lost ones. Somebody else who destroys one
@@ -2831,6 +2850,7 @@ static bool are_enemies(const unit_t *a, const unit_t *b) {
 	auto g = &state.game;
 	const int p = a->owner & 15, q = b->owner & 15;
 	if (p == q || p == NEUTRAL || q == NEUTRAL) return false;
+	if (state.demo.active) return g->nation[p] != g->nation[q]; // two computers play against each other
 	if (g->rebel[p] || g->rebel[q]) return !(g->rebel[p] ? g->rescue[q] && !g->ally[q] : g->rescue[p] && !g->ally[p]);
 	if (g->ally[p] || g->ally[q]) { // they fight against the computers, but the player is their friend
 		const int o = g->ally[p] ? q : p;
@@ -2913,16 +2933,33 @@ static bool is_risky(const unit_t *u, const unit_t *t) {
 	return false;
 }
 
-// search the closest enemy which can be seen
-static int find_enemy(const unit_t *u, int radius) {
-	int best = -1;
-	if (!(unit_info(u)->basic + unit_info(u)->pierce)) return -1;
+// How important is an enemy? Fighters in reach come first, those which fly or dive before the others, then the ones
+// which are farther away and at last everything without weapons. The unit data has a value for each type.
+static int threat_of(const unit_t *u, const unit_t *e, const int distance) {
+	int score = unit_info(e)->threat - distance * distance / 4;
+	if (unit_info(e)->flags & FLAG_FIGHTER) score += distance > range_of(u) ? 0x10000 : unit_info(e)->flags & (FLAG_AIR | FLAG_SUBMERGED) ? 0x30000 : 0x20000;
+	return SDL_max(score, 1);
+}
+
+// Search the most important enemy which can be seen. The current one, or -1, is only replaced by a better one.
+static int find_enemy(const unit_t *u, const int radius, const int current) {
+	const info_t *type = unit_info(u);
+	if (!(type->basic + type->pierce)) return -1;
+	const int least = is_siege(u->type) ? 2 : 1; // a rock does not hit what is next to the catapult
+	int best = current, most = 0;
+	if (current >= 0) {
+		const unit_t *e = &state.game.unit[current];
+		most = threat_of(u, e, unit_distance(u, e->x, e->y, unit_info(e)->size));
+	}
 	for (int i = 0; i < state.game.units; i++) {
 		const unit_t *e = &state.game.unit[i];
-		if (!e->used || e->hidden || e->dying || !are_enemies(u, e)) continue;
+		if (i == current || !e->used || e->hidden || e->dying || !are_enemies(u, e)) continue;
 		if (!can_attack(u, e) || is_unseen(e, u->owner)) continue;
+		if (is_flyer(u->type) && is_flyer(e->type) && !(unit_info(e)->flags & FLAG_FIGHTER)) continue; // scouts are not worth it
 		const int d = unit_distance(u, e->x, e->y, unit_info(e)->size);
-		if (d <= radius && !is_risky(u, e)) { radius = d - 1; best = i; }
+		if (d > radius || d < least) continue;
+		const int score = threat_of(u, e, d);
+		if (score > most && !is_risky(u, e)) { most = score; best = i; }
 	}
 	return best;
 }
@@ -3003,7 +3040,7 @@ static void hurt(const unit_t *a, const int source, const int i, int hit) {
 	if (a->owner != t->owner && (unit_info(a)->flags & FLAG_SUBMERGED) && !is_human(t->owner) && t->owner != NEUTRAL) search_attacker(i);
 	t->hp -= hit;
 	// idle soldiers fight back
-	if (!is_building(t->type) && !is_worker(t->type) && (t->order == ORDER_STOP || t->order == ORDER_PATROL) && source >= 0 && can_attack(t, &state.game.unit[source])) set_order(t, ORDER_ATTACK, t->x, t->y, source);
+	if (!is_building(t->type) && !is_worker(t->type) && (t->order == ORDER_STOP || t->order == ORDER_PATROL) && source >= 0 && can_attack(t, &state.game.unit[source])) { set_order(t, ORDER_ATTACK, t->x, t->y, source); t->eager = true; }
 	if (t->hp <= 0) kill(i, a->owner);
 }
 
@@ -3011,23 +3048,9 @@ static void hurt(const unit_t *a, const int source, const int i, int hit) {
 static void damage(const unit_t *a, const int source, const int i) {
 	unit_t *t = &state.game.unit[i];
 	if (is_inert(t->type)) return;
-	const info_t *from = unit_info(a);
-	const int armor = unit_info(t)->armor + extra_armor(t);
-	const int rage = a->bloodlust ? 2 : 1, basic = from->basic * rage;
-	int hit = (basic > armor ? basic - armor : 0) + (from->pierce + extra_damage(a)) * rage;
-	hit -= sim_rand(hit / 2 + 1);
+	const int hit = vary(might_of(a, unit_info(t)->armor + extra_armor(t)));
 	if (!missile_sprite(a->type) && !is_godlike(t->owner)) sound_hit(a);
 	hurt(a, source, i, hit);
-}
-
-// The damage of the missiles which do not hit a single unit. The armor of the others is not known yet, only gryphons and
-// dragons aim at one.
-static int blast_power(const unit_t *a, const unit_t *t) {
-	const info_t *from = unit_info(a);
-	const int rage = a->bloodlust ? 2 : 1;
-	int hit = from->basic * rage;
-	if (t) hit = SDL_max(hit - unit_info(t)->armor - extra_armor(t), 0);
-	return SDL_min(hit + (from->pierce + extra_damage(a)) * rage, 255);
 }
 
 static fixed_t scale(const fixed_t value, const fixed_t mul, const fixed_t div) { return (fixed_t)((int64_t)value * mul / div); }
@@ -3078,8 +3101,8 @@ static int shoot(const int source, const int target, const int tx, const int ty)
 	if (target >= 0) unit_center(&g->unit[target], &x, &y);
 	sound_hit(a);
 	if (kind == MISSILE_HAMMER || kind == MISSILE_BREATH) {
-		const int power = blast_power(a, target >= 0 ? &g->unit[target] : nullptr), half = (power + 1) / 2;
-		if (breathe(source, x, y, half + sim_rand(half + 1))) return -1;
+		const unit_t *t = target >= 0 ? &g->unit[target] : nullptr; // their armor counts for everybody around them
+		if (breathe(source, x, y, vary(might_of(a, t ? unit_info(t)->armor + extra_armor(t) : 0)))) return -1;
 	}
 	for (int i = 0; i < MISSILES_MAX; i++) {
 		missile_t *m = &g->missile[i];
@@ -3124,7 +3147,7 @@ static bool fly_shell(missile_t *m) {
 	const bool air = m->splash == MISSILE_BALL && !m->wall && is_flyer(m->target_type);
 	add_blast_at(siege ? BLAST_SIEGE : BLAST_BALL, x, y);
 	if (is_heard(x / TILE, y / TILE)) play_sound(SFX_EXPLOSION);
-	explode(&m->from, living(m->source, &m->from), m->source, m->x, m->y, blast_power(&m->from, nullptr), true, air);
+	explode(&m->from, living(m->source, &m->from), m->source, m->x, m->y, might_of(&m->from, 0), true, air);
 	return false;
 }
 
@@ -3250,8 +3273,8 @@ static void update_building(const int i) {
 		if (is_wall(site.type)) { remove_unit(i); raise_wall(site.x, site.y, site.type - UNIT_WALL + 1); }
 	} else if (is_tower(b->type)) {
 		if (b->sleep) { b->sleep--; return; }
-		const int e = find_enemy(b, type->range);
-		if (e >= 0) { shoot(i, e, 0, 0); b->sleep = TOWER_RELOAD; }
+		const int e = find_enemy(b, type->range, -1);
+		if (e >= 0) { shoot(i, e, 0, 0); b->sleep = b->type >= UNIT_CANNON_TOWER ? CANNON_RELOAD : TOWER_RELOAD; }
 	} else if (b->train && is_building(b->train - 1)) {
 		if ((b->timer += step) < build_ticks(info(b->train - 1))) return;
 		const info_t *next = info(b->train - 1);
@@ -3327,11 +3350,13 @@ static int wall_mega(const int group, const int state_) {
 	return 0;
 }
 
+enum { WALL_CRACKS = 20 };
+
 // a wall gets the shape which fits to its neighbours
 static void shape_wall(const int x, const int y, const int side) {
 	auto g = &state.game;
 	if (!side || wall_at(x, y) != side) return;
-	const int at = y * g->width + x, group = wall_group(x, y), look = wall_mega(group, g->wall_damage[at] * 2 >= g->wall_hp[side - 1]);
+	const int at = y * g->width + x, group = wall_group(x, y), look = wall_mega(group, g->wall_damage[at] >= WALL_CRACKS);
 	g->map[at] = (uint16_t)(group * 16);
 	if (look) g->look[at] = (uint16_t)look;
 }
@@ -3358,32 +3383,26 @@ static void raise_wall(const int x, const int y, const int side) {
 	shape_neighbours(x, y, side);
 }
 
-// take hit points from a wall
+// Every hit adds a quarter of its damage to the cracks of a wall. It gets a damaged look when there are enough of them,
+// then they are counted again until it falls. The armor and the hit points of walls in the unit data are not used.
 static void crack_wall(const int x, const int y, const int hit) {
 	auto g = &state.game;
-	const int side = wall_at(x, y), at = y * g->width + x;
-	if (!side) return;
-	const int max = g->wall_hp[side - 1];
-	if (g->wall_damage[at] + hit >= max) {
+	const int at = y * g->width + x;
+	if (!wall_at(x, y)) return;
+	const bool damaged = g->wall_damage[at] >= WALL_CRACKS;
+	g->wall_damage[at] = (uint8_t)SDL_min(g->wall_damage[at] + SDL_max(hit / 4, 1), damaged ? 2 * WALL_CRACKS : WALL_CRACKS);
+	if (g->wall_damage[at] >= 2 * WALL_CRACKS) {
 		if (is_heard(x, y)) play_sound(SFX_COLLAPSE + SDL_rand(3));
 		destroy_wall(x, y);
-		return;
+	} else if (g->wall_damage[at] >= WALL_CRACKS) {
+		const int look = wall_mega(g->map[at] >> 4, 1);
+		if (look) g->look[at] = (uint16_t)look;
 	}
-	g->wall_damage[at] = (uint8_t)(g->wall_damage[at] + hit);
-	const int damaged = g->wall_damage[at] * 2 >= max ? wall_mega(g->map[at] >> 4, 1) : 0;
-	if (damaged) g->look[at] = (uint16_t)damaged;
 }
 
 static void hit_wall(const unit_t *a, const int x, const int y) {
-	auto g = &state.game;
-	const int side = wall_at(x, y);
-	if (!side) return;
-	const info_t *from = unit_info(a);
-	const int armor = g->wall_armor[side - 1], max = g->wall_hp[side - 1];
-	int hit = (from->basic > armor ? from->basic - armor : 0) + from->pierce;
-	hit -= sim_rand(hit / 2 + 1);
-	if (is_godlike(a->owner)) hit = max;
-	crack_wall(x, y, hit);
+	const int hit = vary(might_of(a, 0));
+	for (int i = is_godlike(a->owner) ? 8 : 1; i > 0; i--) crack_wall(x, y, i > 1 ? 255 : hit);
 }
 
 static void add_blast_at(const int kind, const int x, const int y) {
@@ -3527,8 +3546,7 @@ static void explode(const unit_t *from, const int source, const int excluded, co
 		if (far >= 0x700ll * FIXED * FIXED) continue;
 		const int hit = (far >= 0x200ll * FIXED * FIXED ? power / 4 : power) - (armored ? unit_info(t)->armor + extra_armor(t) : 0);
 		if (hit <= 0) continue;
-		const int half = (hit + 1) / 2;
-		hurt(from, are_enemies(from, t) ? source : -1, i, half + sim_rand(half + 1));
+		hurt(from, are_enemies(from, t) ? source : -1, i, vary(hit));
 	}
 }
 
@@ -3986,8 +4004,8 @@ static void update_return(const int i) {
 // attack an enemy who comes close, invisible units do not give themselves away
 static bool watch(unit_t *u) {
 	const info_t *type = unit_info(u);
-	const int e = u->invisible ? -1 : find_enemy(u, is_human(u->owner) ? type->react_human : type->react_computer);
-	if (e >= 0) set_order(u, ORDER_ATTACK, u->x, u->y, e);
+	const int e = u->invisible ? -1 : find_enemy(u, is_human(u->owner) ? type->react_human : type->react_computer, -1);
+	if (e >= 0) { set_order(u, ORDER_ATTACK, u->x, u->y, e); u->eager = true; }
 	return e >= 0;
 }
 
@@ -4040,7 +4058,7 @@ static void stand_ground(const int i) {
 	if (!t) {
 		u->target = -1;
 		if ((g->tick + i) % 8 || u->invisible) return;
-		u->target = (int16_t)find_enemy(u, range_of(u));
+		u->target = (int16_t)find_enemy(u, range_of(u), -1);
 		if (u->target < 0) return;
 		t = &g->unit[u->target];
 	}
@@ -4066,6 +4084,10 @@ static void follow_attack(const int i) {
 	auto g = &state.game;
 	unit_t *u = &g->unit[i];
 	if (u->target < 0 || !g->unit[u->target].used || g->unit[u->target].dying || g->unit[u->target].hidden || is_unseen(&g->unit[u->target], u->owner)) { halt(u); return; }
+	if ((u->eager || !is_human(u->owner)) && (g->tick + i) % 8 == 0) { // the orders of the player are obeyed
+		const info_t *type = unit_info(u);
+		u->target = (int16_t)find_enemy(u, is_human(u->owner) ? type->react_human : type->react_computer, u->target);
+	}
 	const unit_t *t = &g->unit[u->target];
 	const int size = unit_info(t)->size;
 	if (!can_attack(u, t)) { set_order(u, ORDER_MOVE, t->x, t->y, -1); return; }
@@ -4182,6 +4204,16 @@ static void update_order(const int i) {
 	}
 }
 
+// Units on land who have nothing to do turn a bit from time to time, more often to the right than to the left. They get
+// the chance for it every fifth tick, whenever their idle animation starts again.
+static void look_around(const int i) {
+	unit_t *u = &state.game.unit[i];
+	if (u->ox || u->oy || (u->order != ORDER_STOP && (u->order != ORDER_STAND || u->target >= 0))) return;
+	if (is_siege(u->type) || is_naval(u->type) || is_flyer(u->type) || (state.game.tick + i) % 5) return;
+	const int turn = sim_rand(256);
+	if (turn < 4) u->dir = (uint8_t)((u->dir + (turn ? 1 : 7)) % 8);
+}
+
 static void update_unit(const int i) {
 	auto g = &state.game;
 	unit_t *u = &g->unit[i];
@@ -4213,6 +4245,7 @@ static void update_unit(const int i) {
 		}
 		return;
 	}
+	look_around(i);
 	if (u->type == UNIT_CRITTER && u->order == ORDER_STOP && !u->ox && !u->oy && !sim_rand(CRITTER_REST)) { // they stroll around
 		const int d = sim_rand(8), x = u->x + DIR_X[d], y = u->y + DIR_Y[d];
 		if (on_map(x, y) && is_open(false, x, y)) walk(i, x, y, 1, 0);
@@ -4974,7 +5007,7 @@ static int choose_victim(const int owner) {
 	const auto g = &state.game;
 	int best = -1;
 	for (int i = 0, most = 0; i < NET_PLAYERS; i++) {
-		if (!is_human(i) || !is_foe(owner, &(unit_t){ .owner = (uint8_t)i })) continue;
+		if ((!is_human(i) && !state.demo.active) || !is_foe(owner, &(unit_t){ .owner = (uint8_t)i })) continue;
 		int n = 0;
 		for (int k = 0; k < g->units; k++) {
 			const unit_t *u = &g->unit[k];
@@ -5569,6 +5602,15 @@ static void open_menu(const int screen) {
 
 static void open_title(void) { set_screen(SCREEN_TITLE); }
 
+static void start_demo(void);
+
+static void end_demo(void) {
+	stop_video();
+	state.demo.active = false;
+	state.demo.idle = 0;
+	open_menu(SCREEN_MENU);
+}
+
 // play the logo and the intro, afterwards the title screen is shown
 static void play_video(int index) {
 	for (; index < 2; index++) {
@@ -5580,7 +5622,8 @@ static void play_video(int index) {
 		}
 	}
 	stop_video();
-	open_title();
+	if (state.demo.active) start_demo();
+	else open_title();
 }
 
 // decode all frames of the video which are due
@@ -5689,6 +5732,28 @@ static void start_map(const int id, const int race) {
 	}
 	reset_marks();
 	update_sight();
+}
+
+// The four maps of the demo and the intro take turns until somebody presses a key or a button
+static void start_demo(void) {
+	if (!ids->full || !pud_chunk(res(ARC_MAIN, DEMO_MAP), "DIM ").size) { end_demo(); return; }
+	const int step = state.demo.next++ % (2 * DEMO_MAPS);
+	state.demo.active = true;
+	state.demo.idle = 0;
+	if (step & 1) { play_video(1); return; }
+	const blob_t f = res(ARC_MAIN, DEMO_MAP + step / 2), units = pud_chunk(f, "UNIT");
+	start_map(DEMO_MAP + step / 2, 0);
+	auto g = &state.game;
+	int side = -1; // the first computer gives the frame of the screen and the place on the map
+	for (int i = 0; i < NET_PLAYERS && side < 0; i++) if (g->computer[i].active) side = i;
+	if (side >= 0) g->race = g->nation[side];
+	for (size_t p = 0; p + 8 <= units.size; p += 8) {
+		const int type = (int)rd8(units, p + 4);
+		if ((type == UNIT_START || type == UNIT_START + 1) && (int)rd8(units, p + 5) == side) move_camera((int)rd16(units, p) * TILE + TILE / 2 - VIEW_W / 2, (int)rd16(units, p + 2) * TILE + TILE / 2 - VIEW_H / 2);
+	}
+	g->cheats = CHEAT_SIGHT;
+	update_sight();
+	set_screen(SCREEN_GAME);
 }
 
 static void read_aloud(int from, int to);
@@ -6077,7 +6142,7 @@ static void unit_frame(const unit_t *u, int *frame, bool *flip) {
 static bool is_shown(const unit_t *u) {
 	const auto g = &state.game;
 	if (!u->used || u->hidden) return false;
-	if (u->owner == g->player) return true;
+	if (u->owner == g->player || state.demo.active) return true;
 	if (is_unseen(u, g->player)) return false;
 	const int size = unit_info(u)->size;
 	for (int y = u->y; y < u->y + size; y++) for (int x = u->x; x < u->x + size; x++) {
@@ -6115,8 +6180,10 @@ static void draw_unit(const int i) {
 		if (quarter < 2 && ids->full) { sprite = site_sprite(u->type); frame = quarter; }
 		else if (quarter < 2 && !is_shipyard(u->type) && !is_refinery(u->type) && !is_platform(u->type)) sprite = ids->site;
 		else frame = 1;
-	} else if (is_platform(u->type) && is_loading(i)) {
-		frame = 2; // a tanker lies inside
+	} else if (is_building(u->type) && u->train && is_building(u->train - 1)) { // the next building is already half finished
+		sprite = unit_sprite(info(u->train - 1)); frame = 1;
+	} else if ((is_platform(u->type) || u->type == UNIT_MINE) && is_loading(i)) {
+		frame = is_platform(u->type) ? 2 : 1; // a tanker lies inside, or there is light in the mine
 	} else if (!is_building(u->type)) {
 		unit_frame(u, &frame, &flip);
 		if (u->dying == 2) sprite = RES_CORPSES;
@@ -6125,8 +6192,8 @@ static void draw_unit(const int i) {
 	}
 	const blob_t b = res(ARC_MAIN, sprite);
 	const int w = (int)rd16(b, 2), h = (int)rd16(b, 4); // units are bigger than their tile
-	// ships which lie still rock on the waves, only their picture moves
-	const int rock = is_naval(u->type) && !u->dying && !u->ox && !u->oy ? (int)((SDL_GetTicks() / ROCK_TIME + (uint64_t)i) & 1) : 0;
+	// ships which lie still rock on the waves and flying units hover, only their picture moves
+	const int rock = (is_naval(u->type) || is_flyer(u->type)) && !u->dying && !u->ox && !u->oy ? (int)((SDL_GetTicks() / ROCK_TIME + (uint64_t)i) & 1) : 0;
 	if (is_flyer(u->type) && !u->dying) draw_sprite(ids->arrow + 14, 0, x, y + SHADOW_DEPTH, false, u->color);
 	draw_sprite(sprite, frame, x + (size - w) / 2, y + (size - h) / 2 - rock, flip, u->color);
 	const int fire = find_fire(u);
@@ -6522,7 +6589,7 @@ static void draw_info(void) {
 		const int strength = type->basic + type->pierce;
 		if (strength) SDL_snprintf(text, sizeof(text), "%d-%d", low, strength);
 		else SDL_strlcpy(text, "0", sizeof(text));
-		draw_bonus(247, localized(STR_UNITS, 361, "Damage:"), text, extra_damage(u));
+		draw_bonus(247, localized(STR_UNITS, 361, "Damage:"), text, extra_damage(u) + (is_marksman(u) ? 3 : 0)); // the original shows this number too, but it lets the arrows pierce instead
 		SDL_snprintf(text, sizeof(text), "%d", type->range); draw_bonus(262, localized(STR_UNITS, 362, "Range:"), text, extra_range(u));
 		SDL_snprintf(text, sizeof(text), "%d", type->sight); draw_bonus(277, localized(STR_UNITS, 363, "Sight:"), text, extra_sight(u));
 		SDL_snprintf(text, sizeof(text), "%d", speed_of(u->type)); draw_value(292, localized(STR_UNITS, 364, "Speed:"), text);
@@ -7000,8 +7067,9 @@ static void draw_game(void) {
 	draw_text((ids->font + 1), 53, 5, phrase(PHRASE_MENU), TEXT_GAME);
 	draw_minimap();
 
+	const bool demo = state.demo.active; // without any numbers
 	const int amounts[3] = { g->gold[g->player], g->lumber[g->player], g->oil[g->player] };
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 3 && !demo; i++) {
 		char text[16];
 		SDL_snprintf(text, sizeof(text), "%d", amounts[i]);
 		draw_frame(RES_RESOURCES, i, 264 + i * 88, 1);
@@ -7219,6 +7287,7 @@ static void draw_screen(void) {
 		case SCREEN_BRIEFING: draw_briefing(); cursor = (ids->cursor + 13); break;
 		case SCREEN_GAME: {
 			draw_game();
+			if (state.demo.active) return; // without a mouse cursor
 			cursor = ids->cursor + state.game.race;
 			const bool map = state.input.x >= VIEW_X && state.input.y >= VIEW_Y && state.input.x < VIEW_X + VIEW_W && state.input.y < VIEW_Y + VIEW_H;
 			if (state.game.dialog) break;
@@ -7238,7 +7307,7 @@ static void draw_screen(void) {
 
 // catch the mouse while playing so that it stays at the border to scroll the map, menus and dialogs release it
 static void update_mouse(void) {
-	const bool grab = state.ui.screen == SCREEN_GAME && state.game.dialog == DIALOG_NONE && !state.core.paused;
+	const bool grab = state.ui.screen == SCREEN_GAME && !state.demo.active && state.game.dialog == DIALOG_NONE && !state.core.paused;
 	if (SDL_GetWindowRelativeMouseMode(state.video.window) == grab) return;
 	if (!SDL_SetWindowRelativeMouseMode(state.video.window, grab)) return;
 	if (grab) { state.input.inside = true; return; }
@@ -7263,6 +7332,21 @@ static void update_video(void) {
 }
 
 
+// save what is shown as screen00.png and so on in the preferences directory, the next free number is used
+static void save_screen(void) {
+	char path[1100];
+	if (!state.core.pref[0]) return;
+	for (int i = 0; i < 1000; i++) {
+		SDL_snprintf(path, sizeof(path), "%sscreen%02d.png", state.core.pref, i);
+		if (SDL_GetPathInfo(path, nullptr)) continue;
+		SDL_Surface *surface = SDL_CreateSurfaceFrom(VIDEO_WIDTH, VIDEO_HEIGHT, SDL_PIXELFORMAT_RGBA8888, state.video.pixels, VIDEO_WIDTH * sizeof(uint32_t));
+		if (!surface || !SDL_SavePNG(surface, path)) SDL_Log("The screenshot could not be saved: %s", SDL_GetError());
+		SDL_DestroySurface(surface);
+		return;
+	}
+}
+
+
 //==[[ Input Routines ]]================================================================================================
 
 // center the view on a position of the minimap
@@ -7277,6 +7361,7 @@ static void set_mouse(const float x, const float y) {
 	state.input.x = (int)state.input.fx;
 	state.input.y = (int)state.input.fy;
 	state.input.inside = true;
+	state.demo.idle = 0;
 	if (state.ui.screen == SCREEN_GAME && state.input.minimap) click_minimap();
 }
 
@@ -7765,6 +7850,8 @@ static bool saves_open(void) {
 static void saves_key(SDL_Keycode key);
 
 static void handle_button(const bool left, const bool down) {
+	state.demo.idle = 0;
+	if (state.demo.active) { if (down) end_demo(); return; }
 	if (state.mp.notice[0] || (state.ui.screen >= SCREEN_NAME && state.ui.screen <= SCREEN_CUSTOM) || saves_open()) { if (left) mp_click(down); return; }
 	switch (state.ui.screen) {
 		case SCREEN_VIDEO: if (down) play_video(state.ui.video + 1); return;
@@ -7951,6 +8038,8 @@ static void handle_key(const SDL_Keycode key, const bool down, const bool repeat
 	const SDL_Keymod mod = SDL_GetModState(), mute = SDL_KMOD_ALT | (ids->full && state.ui.screen == SCREEN_GAME ? 0 : SDL_KMOD_CTRL);
 	if (key == SDLK_M && (mod & mute)) { state.music.mute = !state.music.mute; return; }
 	if (key == SDLK_S && (mod & mute)) { state.sound.mute = !state.sound.mute; return; }
+	state.demo.idle = 0;
+	if (state.demo.active) { end_demo(); return; }
 	if (state.mp.notice[0]) { mp_key(key); return; }
 	if (saves_open()) { saves_key(key); return; }
 	switch (state.ui.screen) {
@@ -9697,6 +9786,7 @@ static void restore_game(const uint8_t *data, const save_t *h, const blob_t map)
 	memset(&state.game, 0, sizeof(state.game));
 	memcpy(&state.game, data + sizeof(*h), save_size(h));
 	if (h->version == 1) update_save();
+	for (int i = 0; h->version < 5 && i < UNITS_MAX; i++) state.game.unit[i].eager = false; // neither has this one
 }
 
 // continue a saved game, the current one is not touched if the file is damaged
@@ -10248,6 +10338,8 @@ static void update_game(void) {
 	if (state.ui.screen == SCREEN_STATS) stats_sound();
 	if (state.ui.screen == SCREEN_CREDITS && scroll_done(REZ_LAYOUT_CREDITS, 2)) open_menu(SCREEN_MENU);
 	if (state.ui.screen == SCREEN_ENDING && scroll_done(REZ_LAYOUT_ENDING, 1) && (state.ui.credits || !is_reading())) skip_ending();
+	if (state.ui.screen == SCREEN_MENU && ids->full && !state.mp.notice[0] && ++state.demo.idle >= DEMO_WAIT) start_demo();
+	if (state.demo.active && state.ui.screen == SCREEN_GAME && state.ui.ticks >= DEMO_TICKS) start_demo();
 	drag_slider();
 	auto g = &state.game;
 	net_poll();
@@ -10265,6 +10357,7 @@ static void update_game(void) {
 	for (int i = 0; i < g->units; i++) if (g->unit[i].used) update_unit(i);
 	update_computer();
 	update_sight();
+	if (state.demo.active) return; // nobody wins and nothing scrolls
 	if (g->tick % TICK_RATE == 0) check_goal();
 	if (g->dialog != dialog) open_dialog(g->dialog);
 
@@ -10287,7 +10380,7 @@ static void update_ticks(void) {
 	if (state.core.paused && !state.net.active) return; // a match does not wait
 	state.time.accumulator += passed < TICK_LIMIT ? passed : TICK_LIMIT;
 	// the game speed changes the length of a tick, the menus stay as they are
-	const uint64_t tick = state.ui.screen == SCREEN_GAME ? TICK_TIME * 10 / (4 + (state.net.active ? state.net.speed : state.settings.speed)) : TICK_TIME;
+	const uint64_t tick = state.ui.screen == SCREEN_GAME ? TICK_TIME * 10 / (4 + (state.demo.active ? DEMO_SPEED : state.net.active ? state.net.speed : state.settings.speed)) : TICK_TIME;
 	for (; state.time.accumulator >= tick; state.time.accumulator -= tick) {
 		state.time.tick++;
 		update_game();
@@ -10418,6 +10511,10 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
 			break;
 		case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
 			const bool down = event->type == SDL_EVENT_KEY_DOWN;
+			if (event->key.key == SDLK_PRINTSCREEN || (event->key.key == SDLK_P && (event->key.mod & SDL_KMOD_GUI))) { // many keyboards have no such key
+				if (down && !event->key.repeat) save_screen();
+				break;
+			}
 			if (down && ((event->key.key == SDLK_F11 && !can_save_game()) || (event->key.key == SDLK_RETURN && (event->key.mod & SDL_KMOD_ALT)))) {
 				SDL_SetWindowFullscreen(state.video.window, !(SDL_GetWindowFlags(state.video.window) & SDL_WINDOW_FULLSCREEN));
 				break;

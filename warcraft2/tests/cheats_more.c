@@ -12,7 +12,7 @@ int main(int argc, char **argv) {
 		uint64_t before[PLAYERS]; memcpy(before, g->researched, sizeof(before));
 		const unit_t soldier = { .used = true, .type = (uint8_t)race, .owner = (uint8_t)p }, archer = { .used = true, .type = (uint8_t)(UNIT_RANGER + race), .owner = (uint8_t)p }, siege = { .used = true, .type = (uint8_t)(UNIT_BALLISTA + race), .owner = (uint8_t)p }, ship = { .used = true, .type = (uint8_t)(UNIT_BATTLESHIP + race), .owner = (uint8_t)p };
 		say("deck me out"); CHECK(g->cheated);
-		CHECK(extra_damage(&soldier) == 4 && extra_armor(&soldier) == 4 && extra_damage(&archer) == (race ? 2 : 5) && extra_range(&archer) == 1 && extra_sight(&archer) == 3 && extra_damage(&siege) == 30 && extra_damage(&ship) == 10 && extra_armor(&ship) == 10);
+		CHECK(extra_damage(&soldier) == 4 && extra_armor(&soldier) == 4 && extra_damage(&archer) == 2 && is_marksman(&archer) == !race && extra_range(&archer) == 1 && extra_sight(&archer) == 3 && extra_damage(&siege) == 30 && extra_damage(&ship) == 10 && extra_armor(&ship) == 10);
 		CHECK(!has_upgrade(p, UP_PALADINS) && !has_upgrade(p, UP_OGRE_MAGES) && promoted(p, UNIT_ARCHER + race) == UNIT_RANGER + race);
 		for (int i = 0; i < PLAYERS; i++) if (i != p) CHECK(g->researched[i] == before[i]);
 		const uint64_t all = g->researched[p]; say("deck me out"); CHECK(g->researched[p] == all && steps_of(p, UP_SWORDS) == 2);
