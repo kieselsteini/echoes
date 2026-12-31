@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
 		click(296, 283); SHOT("res"); click(296, 339); CHECK(state.net.rules.resources == 3); // high
 		click(500, 283); click(500, 303); CHECK(state.net.rules.units == 1); // one worker
 		click(296, 333); SHOT("era"); click(296, 371); CHECK(state.net.rules.era == 2);
-		click(100, 175); click(100, 193); CHECK(state.net.seats[5].state == SEAT_CLOSED);
+		click(100, 175); click(100, 193); CHECK(state.net.seats[5].state == SEAT_COMPUTER); click(100, 175); click(100, 193); CHECK(state.net.seats[5].state == SEAT_CLOSED);
 		for (int i = 0; i < 400 && !(seats_taken() == 3 && state.net.seats[1].ready && state.net.seats[2].ready); i++) run(50);
 		CHECK(seats_taken() == 3); SHOT("full");
 		click(510, 414); CHECK(state.ui.screen == SCREEN_GAME);

@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
 	// a match shows the names and ends in the menu
 	state.mission = 0; menu_action(ACT_PLAY);
 	auto net = &state.net; net->active = true; net->humans = 3; g->player = 1; g->roster = 3;
-	SDL_strlcpy(net->seats[0].name, "Anna", NET_NAME); SDL_strlcpy(net->seats[1].name, "Otto", NET_NAME); net->row[0] = 2; net->row[1] = 1;
+	SDL_strlcpy(g->names[0], "Otto", NET_NAME); SDL_strlcpy(g->names[1], "Anna", NET_NAME);
 	g->dialog = DIALOG_VICTORY; g->over = true; net_abort("gone");
 	CHECK(state.ui.screen == SCREEN_STATS && !net->active && !SDL_strcmp(s->player[0].name, "Anna") && !SDL_strcmp(s->player[1].name, "Otto - Feind"));
 	menu_action(ACT_CONTINUE); CHECK(state.ui.screen == SCREEN_MENU);

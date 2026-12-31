@@ -83,17 +83,20 @@ enum {
 	PLAYERS = 16,
 
 	// multiplayer: the computers only exchange the orders of the players, each one simulates the whole game
-	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 12,
+	NET_PLAYERS = 8, NET_PORT = 7777, NET_VERSION = 13,
 	NET_NAME = 16, // bytes of a player name with its end
 	NET_FOUND = 16, // games of the local network which are listed
 	NET_SEARCH_TIME = 1000, NET_LOST_TIME = 3500, // milliseconds between two searches and until a game is forgotten
 	SCENARIOS = 28, SCENARIO_MAP = 220, SCENARIO_TEXT = 22, // built in maps of the full version and their names
 	STR_SCENARIOS = 63, STR_CONNECT = 5, STR_GAMES = 38, STR_SETUP = 44, STR_VALUES = 45, STR_NAME = 51, STR_SCENARIO_DIALOG = 62,
 	REZ_SETUP = 15, SPOTS_MAX = 96, MAP_NAME_WIDTH = 270,
-	SAVE_VERSION = 3, // has to change with the meaning of the saved data, its size is checked too
+	SAVE_VERSION = 4, // has to change with the meaning of the saved data, its size is checked too
 	SAVE_SLOTS = 32, SAVE_NAME = 32, // as in the original, the name includes its end
 	STR_SAVE = 26, STR_LOAD = 27, REZ_LAYOUT_SAVE = 63, REZ_LAYOUT_LOAD = 64, REZ_LAYOUT_LOAD_MENU = 65, REZ_LAYOUT_QUESTION = 68, STR_QUESTION = 31,
 	REZ_LAYOUT_STATS = 59, STR_STATS = 22, RES_STATS = 359, RES_STATS_PAL = 363, // the layouts for 2, 4, 6 and 8 players, victory and defeat
+	NET_PATIENCE = 3000, // milliseconds until the players who are missing are shown
+	STR_ALLIES = 29, STR_ADDRESSEES = 30, REZ_LAYOUT_ALLIES = 66, REZ_LAYOUT_ADDRESSEES = 67, STR_PANEL = 43, STR_WAITING = 46,
+	CHAT_LINES = 7, CHAT_TIME = 11000, CHAT_TEXT = 48, // messages of the players on the map, milliseconds and bytes with the end
 	STR_RANKS = 58, STR_NATIONS = 40, RANKS = 19, VICTORY_POINTS = 500,
 	STATS_TICKS = 2, STATS_STEPS = 40, STATS_PAUSE = 15, // ticks of a step, steps of a counting number and between two columns
 	REZ_ENDING = 29, REZ_ENDING_PAL = 31, REZ_LAYOUT_ENDING = 90, STR_ENDING = 92, SPEECH_ENDING = 2,
@@ -104,8 +107,8 @@ enum {
 	NET_DELAY = 2, // turns between an order and its execution
 	NET_RING = 16, // turns which are kept
 	NET_ACTIONS = 16, // orders of a player in one turn
-	NET_BUFFER = 512 * 1024, // the biggest message carries the map
-	MAPS_MAX = 512, MAP_NAME = 48, MAP_FILE_MAX = NET_BUFFER / 2, // own maps: files in the list, bytes of a name with its end, size of a file
+	NET_BUFFER = 1024 * 1024, // the biggest message carries a saved match with its map
+	MAPS_MAX = 512, MAP_NAME = 48, MAP_FILE_MAX = 256 * 1024, // own maps: files in the list, bytes of a name with its end, size of a file
 
 	VIEW_X = 176, VIEW_Y = 16, // position of the map viewport
 	VIEW_W = 448, VIEW_H = 448,
@@ -224,13 +227,14 @@ enum { ACT_NONE, ACT_SINGLE, ACT_CAMPAIGN, ACT_REPLAY, ACT_EXIT, ACT_HUMAN, ACT_
 	ACT_GAME_MENU, ACT_END_MENU, ACT_ASK_RESTART, ACT_ASK_SURRENDER, ACT_ASK_QUIT, ACT_ASK_EXIT, ACT_RESTART, ACT_SURRENDER, ACT_MULTIPLAYER,
 	ACT_HELP, ACT_OPTIONS, ACT_SOUND, ACT_SPEED, ACT_PREFS, ACT_OK, ACT_CANCEL, ACT_TIPS, ACT_NEXT_TIP, ACT_OBJECTIVES, ACT_CUSTOM, ACT_SAVE, ACT_LOAD,
 	ACT_FINISH, ACT_CONTINUE, // the end of a game and of its statistics
-	ACT_KEYS, ACT_KEYS_BACK, ACT_KEYS_NEXT, ACT_KEYS_CLOSE, ACT_CREDITS };
+	ACT_KEYS, ACT_KEYS_BACK, ACT_KEYS_NEXT, ACT_KEYS_CLOSE, ACT_CREDITS,
+	ACT_ALLIES, ACT_ADDRESSEES, ACT_FRIENDS, ACT_FOES };
 enum { CONTROL_CHECK, CONTROL_RADIO, CONTROL_SLIDER };
 // cheats of the original game which stay active until they are typed again
 enum { CHEAT_GOD = 1, CHEAT_BUILD = 2, CHEAT_HATCHET = 4, CHEAT_SIGHT = 8, CHEAT_NEVER = 16, CHEAT_DISCO = 32, CHEAT_LEVELS = 64, CHEAT_MAGIC = 128 };
 
 enum { DIALOG_NONE, DIALOG_MENU, DIALOG_END, DIALOG_ASK, DIALOG_VICTORY, DIALOG_DEFEAT, DIALOG_SAVE, DIALOG_LOAD,
-	DIALOG_HELP, DIALOG_OPTIONS, DIALOG_SOUND, DIALOG_SPEED, DIALOG_PREFS, DIALOG_TIPS, DIALOG_OBJECTIVES, DIALOG_KEYS };
+	DIALOG_HELP, DIALOG_OPTIONS, DIALOG_SOUND, DIALOG_SPEED, DIALOG_PREFS, DIALOG_TIPS, DIALOG_OBJECTIVES, DIALOG_KEYS, DIALOG_ALLIES, DIALOG_ADDRESSEES };
 enum { ORDER_STOP, ORDER_MOVE, ORDER_ATTACK, ORDER_HARVEST, ORDER_RETURN, ORDER_BUILD, ORDER_DEPOT, ORDER_WALL, ORDER_BOARD, ORDER_ABOARD, ORDER_DEMOLISH, ORDER_CAST, ORDER_PATROL, ORDER_STAND, ORDER_REPAIR, ORDER_GROUND };
 enum { TEXT_YELLOW, TEXT_WHITE, TEXT_GAME, TEXT_BOOK, TEXT_ACT }; // TEXT_GAME depends on the race, TEXT_BOOK is grey
 enum { COMMAND_NONE, COMMAND_SMART, COMMAND_MOVE, COMMAND_STOP, COMMAND_ATTACK, COMMAND_HARVEST, COMMAND_RETURN, COMMAND_PAGE, COMMAND_PLACE, COMMAND_TRAIN, COMMAND_CANCEL, COMMAND_UNLOAD, COMMAND_UPGRADE, COMMAND_RESEARCH, COMMAND_DEMOLISH, COMMAND_CAST, COMMAND_PATROL, COMMAND_STAND, COMMAND_REPAIR, COMMAND_GROUND };
@@ -411,7 +415,7 @@ typedef struct plan_t {
 } plan_t;
 
 // what a player orders, this is the only way to change a running game
-enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH, DO_CAST, DO_STAND };
+enum { DO_ORDER, DO_STOP, DO_RETURN, DO_BUILD, DO_TRAIN, DO_UPGRADE, DO_CANCEL, DO_UNLOAD, DO_QUIT, DO_RESEARCH, DO_CAST, DO_STAND, DO_ALLY };
 typedef struct action_t {
 	uint8_t kind, player, arg, count; // arg is a command or a type
 	int16_t x, y, target; // a position in pixels or tiles
@@ -428,7 +432,7 @@ typedef struct turn_t {
 
 // one row of the lobby
 typedef struct seat_t {
-	uint8_t state, side; // open, closed or taken; side as the map says, humans or orcs
+	uint8_t state, side; // open, closed, taken or a computer; side as the map says, humans or orcs
 	bool ready;
 	char name[NET_NAME];
 } seat_t;
@@ -465,7 +469,7 @@ typedef struct save_t {
 	uint32_t check; // of everything behind it
 	uint32_t version, size;
 	int32_t mission, race;
-	int32_t custom, scenario; // an own scenario with its settings, -1 if name and content of its map follow the game
+	int32_t custom, scenario; // 1 is an own scenario with its settings, 2 a match; -1 if name and content of its map follow the game
 	rules_t rules;
 	uint8_t side; // which has been chosen for an own scenario
 	int64_t time;
@@ -612,14 +616,25 @@ static struct state_t {
 		int target, target_ticks; // or the unit which it went to
 		int cheats;
 		bool typing; // a message is being typed
-		char typed[48];
+		char typed[CHAT_TEXT];
 		int message_ticks;
 		char message[96];
 		// older saves end here
 		plan_t plan[UNITS_MAX];
 		uint8_t houses[PLAYERS]; // of the computers a second ago
 		uint16_t pace[PLAYERS]; // position of the list with the pace of the buildings
+		// saves before version 4 end here
+		uint8_t allied[PLAYERS]; // whom a player of a match does not attack, one bit for each
+		uint8_t people, shared, gone, fallen; // one bit for each human player of a match: all, who shares a victory, who has left or lost
+		uint8_t speed; // of the match
+		char names[NET_PLAYERS][NET_NAME];
 	} game;
+	struct {
+		struct { char text[NET_NAME + 3 + CHAT_TEXT]; uint64_t until; } line[CHAT_LINES];
+		int next;
+		uint8_t mask; // who gets the own messages
+	} chat;
+	struct { uint8_t slot[NET_PLAYERS], on[NET_PLAYERS], shared; int count; } choice; // the check boxes of the windows for allies and messages
 	struct {
 		bool active, host, started, initialized;
 		bool custom; // not a match but an own scenario against the computer, it shares the settings
@@ -632,7 +647,14 @@ static struct state_t {
 		int wanted; // own side from the command line
 		int automatic; // the host of the command line starts as soon as this many players are there
 		int seat; // own row of the lobby
-		int row[NET_PLAYERS]; // row of the lobby + 1 for the player of each slot
+		int computers; // slots which the computer plays
+		char names[NET_PLAYERS][NET_NAME]; // of the players of each slot
+		int saved; // number of the saved match + 1 which the lobby of the host is going to continue
+		bool loaded; // the match is a saved one
+		bool watching; // the host has lost but the match needs its computer
+		uint8_t round; // tells the orders of a match from those before it was started again
+		int first; // turn with which the match has been started or loaded
+		uint64_t waiting; // since when the orders of others are missing
 		seat_t seats[NET_PLAYERS];
 		rules_t rules;
 		int scenario; // built in map or -1 for a file
@@ -666,7 +688,7 @@ static struct state_t {
 	} mp;
 	struct { // windows for saving and loading
 		int count, chosen; // the chosen entry of the list or -1
-		struct { int slot; int64_t time; char name[SAVE_NAME]; } list[SAVE_SLOTS];
+		struct { int slot, players, width; int64_t time; char name[SAVE_NAME]; } list[SAVE_SLOTS]; // players and size of a match
 		char name[SAVE_NAME]; // the text field
 		bool fresh; // the name has been filled in, typing replaces it
 		int question, back; // what has to be confirmed and the dialog which is shown again
@@ -1640,7 +1662,7 @@ static const char *localized(const int table, const int n, const char *english) 
 enum { PHRASE_NEW_CAMPAIGN, PHRASE_LOAD, PHRASE_CUSTOM, PHRASE_VERSION, PHRASE_CONTINUE, PHRASE_OK, PHRASE_NO_WAY, PHRASE_OIL_EMPTY, PHRASE_MINE_EMPTY, PHRASE_DEFEAT_ALL, PHRASE_MENU,
 	PHRASE_SETUP, PHRASE_ENEMIES, PHRASE_MAP, PHRASE_CHOOSE, PHRASE_START, PHRASE_CANCEL, PHRASE_READY, PHRASE_NOT_READY, PHRASE_NO_MAPS,
 	PHRASE_LAN, PHRASE_ABOUT_TCP, PHRASE_ABOUT_LAN, PHRASE_ADDRESS, PHRASE_PLAYER, PHRASE_ANONYMOUS, PHRASE_DESYNC, PHRASE_LOST, PHRASE_VERSIONS, PHRASE_NO_NETWORK,
-	PHRASE_NO_STARTS, PHRASE_PORT, PHRASE_UNKNOWN_ADDRESS, PHRASE_NO_GAME };
+	PHRASE_NO_STARTS, PHRASE_PORT, PHRASE_UNKNOWN_ADDRESS, PHRASE_NO_GAME, PHRASE_WATCH };
 static const char *const PHRASES[][2] = { // English and German
 	[PHRASE_NEW_CAMPAIGN] = { "n\x04N\x01""ew Campaign", "n\x04n\x01""euer Feldzug" },
 	[PHRASE_LOAD] = { "l\x04L\x01oad Game", "s\x04S\x01piel laden" },
@@ -1677,6 +1699,7 @@ static const char *const PHRASES[][2] = { // English and German
 	[PHRASE_NO_STARTS] = { "This is not a map with start positions.", "Das ist keine Karte mit Startpositionen." },
 	[PHRASE_PORT] = { "The port of the game is in use.", "Der Port des Spiels ist schon belegt." },
 	[PHRASE_UNKNOWN_ADDRESS] = { "This address is unknown.", "Diese Adresse ist unbekannt." },
+	[PHRASE_WATCH] = { "The others play on, your computer runs the match.", "Die anderen spielen weiter, Ihr Computer verwaltet die Partie." },
 	[PHRASE_NO_GAME] = { "There is no game at this address.", "Unter dieser Adresse gibt es kein Spiel." },
 };
 
@@ -1862,7 +1885,7 @@ static void load_upgrade_data(const blob_t chunk) {
 // random numbers of the simulation, sounds use the global ones of SDL
 static int sim_rand(const int n) { return SDL_rand_r(&state.game.seed, n); }
 
-static bool is_human(const int owner) { return state.net.active ? owner < NET_PLAYERS && (state.net.humans >> owner & 1) : owner == state.game.player; }
+static bool is_human(const int owner) { return state.net.active ? owner < NET_PLAYERS && (state.game.people >> owner & 1) : owner == state.game.player; }
 static int side_of(const int owner) {
 	if (state.game.computer[owner & 15].active) return state.game.computer[owner & 15].side;
 	return state.net.active && owner < NET_PLAYERS ? state.net.side[owner] : state.game.race;
@@ -1991,6 +2014,18 @@ static void move_camera(const int x, const int y) {
 static void message(const char *text) {
 	SDL_snprintf(state.game.message, sizeof(state.game.message), "%s", text);
 	state.game.message_ticks = TICK_RATE * 4;
+}
+
+// put a name into a text of the data files
+static void insert_name(char *line, const size_t size, const char *text, const char *name) {
+	const char *mark = SDL_strstr(text, "%s");
+	SDL_snprintf(line, size, "%.*s%s%s", mark ? (int)(mark - text) : 0, text, name, mark ? mark + 2 : "");
+}
+
+static void tell_player(const int player, const int text, const char *english) {
+	char line[96];
+	insert_name(line, sizeof(line), localized(STR_MESSAGES, text, english), state.game.names[player]);
+	message(line);
 }
 
 
@@ -2712,6 +2747,7 @@ static bool are_enemies(const unit_t *a, const unit_t *b) {
 		return !is_human(o) && (g->ally[o] || !g->rescue[o]);
 	}
 	if (g->rescue[p] || g->rescue[q]) return false;
+	if (is_human(p) && is_human(q)) return !(g->allied[p] >> q & 1); // it is up to both sides, there can be traitors
 	return is_human(p) || is_human(q); // all computer players fight together
 }
 
@@ -5141,6 +5177,7 @@ static void update_sight(void) {
 			if (on_map(x, y) && dx * dx + dy * dy <= (r + 1) * (r + 1)) g->visible[y * g->width + x] = g->explored[y * g->width + x] = 1;
 		}
 	}
+	if (state.net.watching) { memset(g->visible, 1, sizeof(g->visible)); memset(g->explored, 1, sizeof(g->explored)); }
 	// without the fog everything which has been explored stays visible
 	if (state.net.active ? !state.net.rules.fog : !state.settings.fog) for (int i = 0; i < g->width * g->height; i++) g->visible[i] |= g->explored[i];
 }
@@ -5277,18 +5314,44 @@ static int judge_mission(void) {
 	}
 }
 
+static void open_stats(bool won);
+
+// one bit for each player of a match who still has units
+static int find_alive(void) {
+	const auto g = &state.game;
+	int alive = 0;
+	for (int i = 0; i < g->units; i++) if (g->unit[i].used && !g->unit[i].dying && g->unit[i].owner < NET_PLAYERS) alive |= 1 << g->unit[i].owner;
+	return alive;
+}
+
+// The winners of a match: the last player, or all who are left if they are human, allied with each other and want to share it
+static int find_winners(const int alive) {
+	const auto g = &state.game;
+	if (!(alive & (alive - 1))) return alive;
+	for (int k = 0; k < NET_PLAYERS; k++) {
+		if ((alive >> k & 1) && (!((g->people & g->shared) >> k & 1) || ((g->allied[k] | 1 << k) & alive) != alive)) return 0;
+	}
+	return alive;
+}
+
+static void judge_match(void) {
+	auto g = &state.game;
+	const int alive = find_alive(), bit = 1 << g->player;
+	for (int k = 0; k < NET_PLAYERS; k++) {
+		if (!((g->people & ~g->gone & ~g->fallen & ~alive) >> k & 1)) continue;
+		g->fallen |= (uint8_t)(1 << k);
+		if (k != g->player) tell_player(k, 60, "Player %s has been eliminated.");
+	}
+	if (state.net.watching && !state.net.peers) { open_stats(false); return; }
+	if (g->over || (g->cheats & CHEAT_NEVER)) return;
+	if (!(alive & bit)) g->dialog = DIALOG_DEFEAT;
+	else if ((find_winners(alive) & bit) && (g->roster & (g->roster - 1))) g->dialog = DIALOG_VICTORY; // a match with a single player never ends
+	g->over = g->dialog == DIALOG_DEFEAT || g->dialog == DIALOG_VICTORY;
+}
+
 static void check_goal(void) {
 	auto g = &state.game;
-	if (state.net.active) { // the last player with units wins
-		if (g->over || (g->cheats & CHEAT_NEVER)) return;
-		int alive = 0;
-		for (int i = 0; i < g->units; i++) if (g->unit[i].used && !g->unit[i].dying && g->unit[i].owner < NET_PLAYERS) alive |= 1 << g->unit[i].owner;
-		const bool alone = state.net.humans == 1 << g->player; // a match with a single player never ends
-		if (!(alive >> g->player & 1)) g->dialog = DIALOG_DEFEAT;
-		else if (alive == 1 << g->player && !alone) g->dialog = DIALOG_VICTORY;
-		g->over = g->dialog == DIALOG_DEFEAT || g->dialog == DIALOG_VICTORY;
-		return;
-	}
+	if (state.net.active) { judge_match(); return; }
 	rescue_units();
 	watch_circle();
 	if (g->cheats & CHEAT_NEVER) return; // neither victory nor defeat
@@ -5623,17 +5686,44 @@ static void open_custom(void);
 static void start_custom(void);
 static void net_close(void);
 
-static void open_stats(bool won);
 static void close_stats(void);
+static void net_begin_match(void);
+static bool can_save_game(void);
 static void skip_ending(void);
 static void open_credits(void);
 
 // the last entry of the list of hotkeys is empty
 static int key_pages(void) { return ((int)rd16(res(ARC_STR, STR_KEYS), 0) - 1 + KEY_LINES - 1) / KEY_LINES; }
 
+static void issue(action_t a);
+
+// do other players still need the match which runs on this computer
+static bool is_needed(void) {
+	const auto n = &state.net;
+	return n->active && n->host && n->started && n->peers && !n->watching && !find_winners(find_alive());
+}
+
 static void menu_action(const int action) {
+	if (state.net.active && !state.net.host && (action == ACT_SAVE || action == ACT_LOAD || action == ACT_ASK_RESTART)) { // only the host can do this
+		insert_name(state.mp.notice, sizeof(state.mp.notice), localized(STR_MESSAGES, 27, "Only player %s can load, save and restart games."), state.net.seats[0].name);
+		return;
+	}
+	if (state.net.active && action == ACT_RESTART) {
+		if (state.net.loaded) SDL_strlcpy(state.mp.notice, localized(STR_MESSAGES, 17, "This game cannot be restarted."), sizeof(state.mp.notice));
+		else net_begin_match();
+		return;
+	}
+	if (is_needed() && (action == ACT_SURRENDER || (action == ACT_FINISH && state.game.dialog == DIALOG_DEFEAT))) { // the match of the others goes on
+		menu_action(ACT_RESUME);
+		if (action == ACT_SURRENDER) { issue((action_t){ .kind = DO_QUIT }); return; }
+		state.net.watching = true;
+		state.game.selected = 0;
+		update_sight();
+		message(phrase(PHRASE_WATCH));
+		return;
+	}
 	if (action == ACT_FINISH || (state.net.active && action == ACT_SURRENDER)) { open_stats(state.game.dialog == DIALOG_VICTORY); return; }
-	if (state.net.active && (action == ACT_QUIT || action == ACT_SURRENDER || action == ACT_RESTART || action == ACT_EXIT)) {
+	if (state.net.active && (action == ACT_QUIT || action == ACT_EXIT)) {
 		net_close();
 		if (action != ACT_EXIT) { open_menu(SCREEN_MENU); return; }
 	}
@@ -5699,6 +5789,17 @@ static void menu_action(const int action) {
 			break;
 		}
 		case ACT_SURRENDER: open_dialog(DIALOG_DEFEAT); break;
+		case ACT_ALLIES: case ACT_ADDRESSEES: {
+			int mask = 0;
+			for (int i = 0; i < state.choice.count; i++) if (state.choice.on[i]) mask |= 1 << state.choice.slot[i];
+			if (action == ACT_ALLIES) issue((action_t){ .kind = DO_ALLY, .arg = (uint8_t)mask, .target = state.choice.shared });
+			else state.chat.mask = (uint8_t)mask;
+			menu_action(ACT_RESUME);
+			break;
+		}
+		case ACT_FRIENDS: case ACT_FOES:
+			for (int i = 0; i < state.choice.count; i++) state.choice.on[i] = (state.game.allied[state.game.player] >> state.choice.slot[i] & 1) == (action == ACT_FRIENDS);
+			break;
 	}
 }
 
@@ -5718,9 +5819,11 @@ static void draw_buttons(const int style) {
 	for (int i = 0; i < state.ui.count; i++) {
 		const button_t *b = &state.ui.button[i];
 		const bool down = i == hover && i == state.ui.pressed;
-		draw_widget(style, (b->w < 164 ? 9 : 15) + (!b->enabled ? 0 : down ? 2 : 1), b->x, b->y);
+		const bool small = b->h == 20; // like the one of the menu
+		draw_widget(style, (small ? 3 : b->w < 164 ? 9 : 15) + (!b->enabled ? 0 : down ? 2 : 1), b->x, b->y);
 		if (i == hover || (game && b->preferred)) draw_rect(b->x, b->y, b->w, b->h, find_color(252, 216, 0));
-		draw_text(ids->font, b->x + (b->w - text_width(ids->font, b->text)) / 2 + down, b->y + 7 + down, b->text, i == hover || !b->enabled ? TEXT_WHITE : game ? TEXT_GAME : TEXT_YELLOW);
+		const int font = ids->font + small;
+		draw_text(font, b->x + (b->w - text_width(font, b->text)) / 2 + down, b->y + (small ? 3 : 7) + down, b->text, i == hover || !b->enabled ? TEXT_WHITE : game ? TEXT_GAME : TEXT_YELLOW);
 	}
 }
 
@@ -5918,8 +6021,8 @@ static void draw_unit(const int i) {
 	if (is_flyer(u->type) && !u->dying) draw_sprite(ids->arrow + 14, 0, x, y + SHADOW_DEPTH, false, u->color);
 	draw_sprite(sprite, frame, x + (size - w) / 2, y + (size - h) / 2 - rock, flip, u->color);
 	const bool flash = g->target_ticks && g->target == i && (g->target_ticks - 1) / FLASH_TICKS != 1;
-	if (is_selected(i) || flash) { // green for the own units, yellow for the neutral gold mine, red for enemies
-		const bool own = u->owner == g->player, neutral = u->owner == NEUTRAL;
+	if (is_selected(i) || flash) { // green for the own units, yellow for allies and the neutral gold mine, red for enemies
+		const bool own = u->owner == g->player, neutral = u->owner == NEUTRAL || (state.net.active && g->allied[g->player] >> u->owner & 1);
 		const int box = type->box * TILE; // ships are bigger than their tile
 		draw_rect(x + (size - box) / 2, y + (size - box) / 2, box, box, find_color(own ? 0 : 252, own || neutral ? 252 : 0, 0));
 	}
@@ -6102,6 +6205,8 @@ static bool on_minimap(const int x, const int y) {
 	return true;
 }
 
+static const uint8_t DOTS[NET_PLAYERS] = { 208, 1, 216, 220, 224, 228, 255, 2 }; // the colors of the players, brighter than their units
+
 static void draw_minimap(void) {
 	auto g = &state.game;
 	const int side = g->width > g->height ? g->width : g->height;
@@ -6115,12 +6220,11 @@ static void draw_minimap(void) {
 		pset(MINI_X + x, MINI_Y + y, color);
 	}
 	const int white = find_color(252, 252, 252);
-	static const uint8_t dots[8] = { 208, 1, 216, 220, 224, 228, 255, 2 }; // brighter than the units
 	for (int i = 0; i < g->units; i++) {
 		const unit_t *u = &g->unit[i];
 		if (!is_shown(u) || u->dying || u->type == UNIT_CIRCLE || u->type == UNIT_PATCH) continue;
 		const int size = unit_info(u)->size * MINI_SIZE / side;
-		const int color = u->color == g->player ? 250 : u->color == NEUTRAL ? 251 : dots[u->color & 7];
+		const int color = u->color == g->player ? 250 : u->color == NEUTRAL ? 251 : DOTS[u->color & 7];
 		fill_rect(MINI_X + u->x * MINI_SIZE / side, MINI_Y + u->y * MINI_SIZE / side, size, size, color);
 	}
 	draw_rect(MINI_X + g->cam_x * MINI_SIZE / (side * TILE), MINI_Y + g->cam_y * MINI_SIZE / (side * TILE), VIEW_W * MINI_SIZE / (side * TILE), VIEW_H * MINI_SIZE / (side * TILE), white);
@@ -6599,6 +6703,8 @@ static int dialog_layout(const int dialog) {
 		case DIALOG_KEYS: return REZ_LAYOUT_KEYS;
 		case DIALOG_VICTORY: return REZ_LAYOUT_VICTORY;
 		case DIALOG_DEFEAT: return REZ_LAYOUT_DEFEAT;
+		case DIALOG_ALLIES: return REZ_LAYOUT_ALLIES;
+		case DIALOG_ADDRESSEES: return REZ_LAYOUT_ADDRESSEES;
 		default: return 0;
 	}
 }
@@ -6641,6 +6747,11 @@ static void draw_dialog(void) {
 	const int race = g->race, layout = dialog_layout(g->dialog), small = ids->font + 1;
 	const SDL_Rect r = layout ? layout_rect(layout, 0) : (SDL_Rect){ VIEW_X + (VIEW_W - 256) / 2, VIEW_Y + (VIEW_H - 288) / 2, 256, 288 };
 	if (r.h == 128) draw_box(r.x, r.y, r.w, r.h);
+	else if (r.h == 224) { // there is no picture with this height, the ends of the usual one are put together
+		set_clip(r.x, r.y, r.w, r.h / 2); draw_image(ARC_REZ, REZ_DIALOG + race, r.x, r.y);
+		set_clip(r.x, r.y + r.h / 2, r.w, r.h / 2); draw_image(ARC_REZ, REZ_DIALOG + race, r.x, r.y + r.h - 288);
+		set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+	}
 	else draw_image(ARC_REZ, (r.w == 352 ? REZ_KEYS : r.w == 288 ? REZ_DIALOG + 2 : REZ_DIALOG) + race, r.x, r.y);
 
 	const char *lines[3] = {};
@@ -6682,6 +6793,16 @@ static void draw_dialog(void) {
 			dialog_text(layout, 4, ids->font, game_text(STR_KEYS_DIALOG, 4), 0);
 			for (int i = 0; i < KEY_LINES; i++) dialog_text(layout, 5 + i, small, game_text(STR_KEYS, state.ui.page * KEY_LINES + i), -1);
 			break;
+		case DIALOG_ALLIES: case DIALOG_ADDRESSEES: {
+			const bool allies = g->dialog == DIALOG_ALLIES;
+			dialog_text(layout, allies ? 11 : 12, small, game_text(allies ? STR_ALLIES : STR_ADDRESSEES, allies ? 4 : 5), 0);
+			for (int i = 0; i < state.choice.count; i++) { // every name has the color of its units
+				const SDL_Rect box = layout_rect(layout, (allies ? 12 : 13) + i);
+				fill_rect(box.x, box.y, box.w, box.h, DOTS[state.choice.slot[i]]);
+				draw_rect(box.x, box.y, box.w, box.h, find_color(0, 0, 0));
+			}
+			break;
+		}
 		case DIALOG_TIPS: {
 			dialog_text(layout, 5, ids->font, game_text(STR_TIPS_DIALOG, 4), 0);
 			const SDL_Rect box = layout_rect(layout, 4);
@@ -6694,6 +6815,52 @@ static void draw_dialog(void) {
 	}
 	draw_controls(race);
 	draw_buttons(race);
+}
+
+// In a match both windows of the full version for the other players are opened in the upper right corner.
+enum { PANEL_X = 500, PANEL_W = 69, PANEL_H = 15 };
+static int panel_below(void) {
+	for (int i = 0; i < 2 && state.net.active && ids->full; i++) {
+		if (state.input.y < PANEL_H && state.input.x >= PANEL_X + i * PANEL_W && state.input.x < PANEL_X + (i + 1) * PANEL_W) return i;
+	}
+	return -1;
+}
+
+// messages of the players, a message which is typed is shown below them
+static void draw_chat(void) {
+	const auto c = &state.chat;
+	const int font = ids->font + 1, pitch = (int)rd8(res(ARC_MAIN, font), 7) + 2;
+	set_clip(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
+	for (int i = 0; i < CHAT_LINES && state.net.active; i++) {
+		if (c->line[i].text[0] && SDL_GetTicks() < c->line[i].until) draw_text(font, VIEW_X + 10, VIEW_Y + 10 + i * pitch, c->line[i].text, TEXT_WHITE);
+	}
+	set_clip(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+	for (int i = 0; i < 2 && state.net.active && ids->full; i++) {
+		const char *text = game_text(STR_PANEL, 1 + i);
+		const bool over = !state.game.dialog && panel_below() == i;
+		draw_text(font + 1, PANEL_X + i * PANEL_W + (PANEL_W - text_width(font + 1, text)) / 2, 3, text, over ? TEXT_WHITE : TEXT_GAME); // the smallest one
+	}
+}
+
+// the others are waited for longer than usual
+static bool is_waiting(void) { return state.net.active && state.net.waiting && SDL_GetTicks() - state.net.waiting > NET_PATIENCE; }
+static int missing_players(void);
+
+static void draw_waiting(void) {
+	const auto n = &state.net;
+	const int font = ids->font + 1, x = 256, y = 112;
+	char line[400] = "";
+	draw_box(x, y, 288, 256);
+	draw_text(ids->font, x + 16, y + 12, localized(STR_WAITING, 1, "Waiting for player:"), TEXT_GAME);
+	const int missing = missing_players();
+	for (int k = 0; k < NET_PLAYERS; k++) {
+		if (!(missing >> k & 1)) continue;
+		if (line[0]) SDL_strlcat(line, ", ", sizeof(line));
+		SDL_strlcat(line, state.game.names[k], sizeof(line));
+	}
+	draw_wrapped(font, TEXT_WHITE, x + 16, y + 40, 256, 16, n->host ? line : n->seats[0].name);
+	draw_wrapped(font, TEXT_GAME, x + 16, y + 160, 256, 16, localized(STR_WAITING, 2, "Hold Ctrl-F1 to abandon the game"));
+	if (n->host) draw_wrapped(font, TEXT_GAME, x + 16, y + 200, 256, 16, localized(STR_WAITING, 3, "Hold Alt-F2 to drop the players"));
 }
 
 static void draw_game(void) {
@@ -6734,7 +6901,9 @@ static void draw_game(void) {
 	}
 	draw_status();
 
+	draw_chat();
 	if (g->dialog) draw_dialog();
+	else if (is_waiting()) draw_waiting();
 }
 
 // add a button of a dialog, the positions of its layout are relative to the dialog itself
@@ -6809,6 +6978,32 @@ static void add_options(const int dialog) {
 			add_control(layout, 3, CONTROL_CHECK, &o->tips, 0, ""); // its text has no hotkey
 			state.ui.control[0].text = game_text(STR_TIPS_DIALOG, 3);
 			break;
+		case DIALOG_ALLIES: case DIALOG_ADDRESSEES: { // one check box for each of the others who are still there
+			const auto g = &state.game;
+			auto c = &state.choice;
+			const bool allies = dialog == DIALOG_ALLIES;
+			static char texts[2][32]; // these have no hotkey
+			c->count = 0;
+			add_dialog_button(layout, 1, game_text(STR_QUESTION, 1), allies ? ACT_ALLIES : ACT_ADDRESSEES);
+			add_dialog_button(layout, 2, game_text(STR_QUESTION, 2), ACT_RESUME);
+			for (int i = 0; i < 2 && !allies; i++) {
+				SDL_snprintf(texts[i], sizeof(texts[i]), "\x01%s", game_text(STR_ADDRESSEES, 3 + i));
+				add_dialog_button(layout, 3 + i, texts[i], ACT_FRIENDS + i);
+			}
+			for (int k = 0; k < NET_PLAYERS; k++) {
+				if (k == g->player || !((g->people & ~g->gone) >> k & 1)) continue;
+				const int i = c->count++;
+				c->slot[i] = (uint8_t)k;
+				c->on[i] = (allies ? g->allied[g->player] : state.chat.mask) >> k & 1;
+				add_control(layout, (allies ? 3 : 5) + i, CONTROL_CHECK, &c->on[i], 0, "");
+				state.ui.control[state.ui.controls - 1].text = g->names[k];
+			}
+			if (!allies) break;
+			c->shared = g->shared >> g->player & 1;
+			add_control(layout, 10, CONTROL_CHECK, &c->shared, 0, "");
+			state.ui.control[state.ui.controls - 1].text = game_text(STR_ALLIES, 3);
+			break;
+		}
 	}
 	state.ui.button[0].preferred = true;
 }
@@ -6832,7 +7027,7 @@ static void open_dialog(const int dialog) {
 		add_dialog_button(ids->layout_game_menu, 1, game_text(STR_GAME_MENU, 1), ACT_RESUME);
 		static const int actions[] = { ACT_SAVE, ACT_LOAD, ACT_OPTIONS, ACT_HELP, ACT_OBJECTIVES };
 		for (int i = 0; i < 5; i++) add_dialog_button(ids->layout_game_menu, 2 + i, game_text(STR_GAME_MENU, 2 + i), ids->full ? actions[i] : ACT_NONE);
-		for (int i = 1; state.net.active && i < 3; i++) state.ui.button[i].enabled = false; // a match cannot be saved
+		for (int i = 1; state.net.active && state.net.host && i < 3; i++) state.ui.button[i].enabled = can_save_game(); // the others are told that only the host can do it
 		add_dialog_button(ids->layout_game_menu, 7, game_text(STR_GAME_MENU, 7), ACT_END_MENU);
 	} else if (dialog == DIALOG_END) {
 		add_dialog_button(ids->layout_end_menu, 1, game_text(STR_END_MENU, 1), ACT_GAME_MENU);
@@ -7185,12 +7380,29 @@ static void keep_formation(unit_t *u, const formation_t *f, const int x, const i
 }
 
 // apply an order, it may come from another computer and everything of it is checked
+// a player of a match chooses the allies and if a victory is shared with them, soldiers let go of new friends
+static void set_allies(const int player, const int mask, const bool shared) {
+	auto g = &state.game;
+	if (!is_human(player)) return;
+	const int bit = 1 << player;
+	g->allied[player] = (uint8_t)(mask & g->people & ~bit);
+	g->shared = (uint8_t)(shared ? g->shared | bit : g->shared & ~bit);
+	for (int i = 0; i < g->units; i++) {
+		unit_t *u = &g->unit[i];
+		if (u->used && !u->dying && u->owner == player && u->order == ORDER_ATTACK && u->target >= 0 && (g->allied[player] >> g->unit[u->target].owner & 1)) halt(u);
+	}
+}
+
 static void execute(const action_t *a) {
 	auto g = &state.game;
 	if (a->kind == DO_QUIT) {
 		for (int i = 0; i < g->units; i++) if (g->unit[i].used && g->unit[i].owner == a->player) { if (!g->unit[i].dying) count_loss(&g->unit[i], -1); remove_unit(i); }
+		if (!is_human(a->player) || (g->gone >> a->player & 1)) return;
+		g->gone |= (uint8_t)(1 << a->player);
+		if (a->player != g->player && !(g->fallen >> a->player & 1)) tell_player(a->player, a->arg ? 62 : 61, a->arg ? "Player %s has been thrown out." : "Player %s has left the game.");
 		return;
 	}
+	if (a->kind == DO_ALLY) { set_allies(a->player, a->arg, a->target != 0); return; }
 	const formation_t formation = a->kind == DO_ORDER && a->target < 0 && a->x >= 0 && a->y >= 0 && on_map(a->x / TILE, a->y / TILE) ? find_formation(a, a->x / TILE, a->y / TILE) : (formation_t){};
 	for (int k = 0; k < a->count && k < SELECT_MAX; k++) {
 		const int i = a->unit[k];
@@ -7318,6 +7530,7 @@ static void game_button(const bool left, const bool down) {
 		return;
 	}
 	if (x < VIEW_X && y < 24) { open_dialog(DIALOG_MENU); return; }
+	if (panel_below() >= 0) { open_dialog(DIALOG_ALLIES + panel_below()); return; }
 	update_commands();
 	if (hovered_command() >= 0) { run_command(hovered_command()); return; }
 	if (!map && !mini && click_portrait(x, y, SDL_GetModState() & SDL_KMOD_SHIFT)) return;
@@ -7454,18 +7667,24 @@ static void enter_cheat(const char *text) {
 	message(localized(STR_MESSAGES, 77, "Cheat enabled!"));
 }
 
-// return opens and sends a message, escape discards it
+static void type_name(bool on);
+static void send_chat(const char *text);
+
+// Return opens and sends a message, escape discards it. In a match its characters arrive as text.
 static void type_key(const SDL_Keycode key) {
 	auto g = &state.game;
 	const size_t length = SDL_strlen(g->typed);
-	if (key == SDLK_RETURN || key == SDLK_KP_ENTER) { g->typing = false; enter_cheat(g->typed); }
-	else if (key == SDLK_ESCAPE) g->typing = false;
+	if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+		g->typing = false;
+		if (state.net.active) { type_name(false); send_chat(g->typed); }
+		else enter_cheat(g->typed);
+	} else if (key == SDLK_ESCAPE) { g->typing = false; if (state.net.active) type_name(false); }
 	else if (key == SDLK_BACKSPACE) { if (length) g->typed[length - 1] = 0; }
-	else if (key >= ' ' && key < 127 && length + 1 < sizeof(g->typed)) { g->typed[length] = (char)key; g->typed[length + 1] = 0; }
+	else if (!state.net.active && key >= ' ' && key < 127 && length + 1 < sizeof(g->typed)) { g->typed[length] = (char)key; g->typed[length + 1] = 0; }
 }
 
-// only the full version has the windows for it, a match goes on without waiting
-static bool can_save_game(void) { return ids->full && state.ui.screen == SCREEN_GAME && !state.net.active; }
+// only the full version has the windows for it, a match goes on meanwhile and belongs to the host
+static bool can_save_game(void) { return ids->full && state.ui.screen == SCREEN_GAME && (!state.net.active || (state.net.host && !state.game.over)); }
 
 // The hotkeys of the full version which do not belong to a button, true if there was one. Control and Alt are the same.
 static bool hotkey(const SDL_Keycode key, const SDL_Keymod mod) {
@@ -7504,7 +7723,7 @@ static bool is_enter(const SDL_Keycode key) { return key == SDLK_RETURN || key =
 // the action of escape in the windows of the game
 static int escape_action(void) {
 	switch (state.game.dialog) {
-		case DIALOG_MENU: case DIALOG_OBJECTIVES: return ACT_RESUME;
+		case DIALOG_MENU: case DIALOG_OBJECTIVES: case DIALOG_ALLIES: case DIALOG_ADDRESSEES: return ACT_RESUME;
 		case DIALOG_ASK: return state.ui.direct ? ACT_RESUME : ACT_END_MENU;
 		case DIALOG_END: case DIALOG_HELP: case DIALOG_OPTIONS: return ACT_GAME_MENU;
 		case DIALOG_KEYS: return ACT_KEYS_CLOSE;
@@ -7519,6 +7738,7 @@ static int dialog_action(const SDL_Keycode key) {
 	const int dialog = state.game.dialog;
 	if (key == SDLK_ESCAPE) return escape_action();
 	if (is_enter(key) && dialog == DIALOG_KEYS) return ACT_KEYS_CLOSE;
+	if (is_enter(key) && (dialog == DIALOG_ALLIES || dialog == DIALOG_ADDRESSEES)) return dialog == DIALOG_ALLIES ? ACT_ALLIES : ACT_ADDRESSEES;
 	if (is_enter(key) && (dialog == DIALOG_VICTORY || dialog == DIALOG_DEFEAT)) return ACT_FINISH;
 	if (can_save_game() && key == SDLK_F11 && (dialog == DIALOG_MENU || dialog == DIALOG_VICTORY)) return ACT_SAVE;
 	if (can_save_game() && key == SDLK_F12 && dialog == DIALOG_MENU) return ACT_LOAD;
@@ -7545,11 +7765,17 @@ static bool full_key(const SDL_Keycode key, const SDL_Keymod mod) {
 	return true;
 }
 
+static void throw_out(int players);
+
 static void game_key(const SDL_Keycode key, const SDL_Keymod mod) {
 	auto g = &state.game;
+	if (is_waiting()) {
+		if (key == SDLK_F1 && (mod & SDL_KMOD_CTRL)) { menu_action(ACT_QUIT); return; }
+		if (key == SDLK_F2 && (mod & SDL_KMOD_ALT) && state.net.host) { throw_out(missing_players()); return; }
+	}
 	if (g->dialog) { dialog_key(key); return; }
 	if (g->typing) { type_key(key); return; }
-	if (is_enter(key)) { g->typing = true; g->typed[0] = 0; return; }
+	if (is_enter(key)) { g->typing = true; g->typed[0] = 0; if (state.net.active) type_name(true); return; }
 	if (key == SDLK_F10) { open_dialog(DIALOG_MENU); return; }
 	if (can_save_game() && (key == SDLK_F11 || key == SDLK_F12)) { menu_action(key == SDLK_F11 ? ACT_SAVE : ACT_LOAD); return; }
 	if (ids->full && full_key(key, mod)) return;
@@ -7603,10 +7829,10 @@ static void handle_key(const SDL_Keycode key, const bool down, const bool repeat
 // Every computer simulates the whole game, only the orders of the players travel. The host collects those of one turn
 // and sends them to everybody, a computer goes on when it has the orders of its current turn. Messages have their
 // length in 4 bytes and a byte for the type, all numbers are little endian.
-enum { MSG_HELLO, MSG_START, MSG_ORDERS, MSG_TURN, MSG_DESYNC, MSG_LOBBY, MSG_CHOICE, MSG_BYE };
-enum { SEAT_OPEN, SEAT_CLOSED, SEAT_TAKEN };
+enum { MSG_HELLO, MSG_START, MSG_ORDERS, MSG_TURN, MSG_DESYNC, MSG_LOBBY, MSG_CHOICE, MSG_BYE, MSG_CHAT, MSG_RESUME };
+enum { SEAT_OPEN, SEAT_CLOSED, SEAT_TAKEN, SEAT_COMPUTER };
 enum { BYE_FULL, BYE_VERSION, BYE_KICKED, BYE_CANCELLED };
-enum { ACTION_SIZE = 4 + 6 + 2 * 9, START_HEADER = 8 + 8 + 2 * NET_PLAYERS };
+enum { ACTION_SIZE = 4 + 6 + 2 * 9, START_HEADER = 8 + 8 + NET_PLAYERS * (1 + NET_NAME) + 1, RESUME_HEADER = 2 + NET_PLAYERS * NET_NAME };
 
 typedef struct writer_t { uint8_t *data; size_t size, max; } writer_t;
 
@@ -7717,21 +7943,41 @@ static void populate(const blob_t f, const int players, const int side[NET_PLAYE
 	update_sight();
 }
 
+// The match begins at the current tick, orders of an earlier one do not count anymore.
+static void net_rewind(void) {
+	auto n = &state.net;
+	auto g = &state.game;
+	for (int i = 0; i < NET_RING; i++) { n->pending[i].number = n->turn[i].number = -1; n->turn[i].ready = false; }
+	n->first = n->turns = (g->tick + NET_TICKS - 1) / NET_TICKS;
+	n->outgoing = 0; n->waiting = 0; n->watching = false; n->started = true;
+	SDL_zero(state.chat.line);
+	state.chat.next = 0;
+	state.chat.mask = (uint8_t)~(1 << g->player);
+}
+
 // set up a match on a map, this has to be the same on all computers
 static void start_match(const blob_t f, const uint64_t seed) {
 	auto g = &state.game;
 	auto n = &state.net;
 	int x[NET_PLAYERS], y[NET_PLAYERS];
 	const int starts = start_positions(f, x, y);
+	const blob_t types = pud_chunk(f, "AIPL");
 	n->humans &= starts;
+	n->computers &= starts & ~n->humans;
 	load_terrain(f, 0);
 	g->seed = seed;
 	g->player = n->slot;
 	g->race = n->side[n->slot];
-	g->roster = n->humans;
-	for (int k = 0; k < NET_PLAYERS; k++) g->nation[k] = n->side[k] & 1;
-	populate(f, n->humans, n->side, x, y);
-	n->started = true;
+	g->people = (uint8_t)n->humans;
+	g->roster = n->humans | n->computers;
+	g->speed = (uint8_t)n->speed;
+	memcpy(g->names, n->names, sizeof(g->names));
+	for (int k = 0; k < NET_PLAYERS; k++) {
+		g->nation[k] = n->side[k] & 1;
+		if (n->computers >> k & 1) load_computer(k, (int)rd8(types, (size_t)k), n->side[k]);
+	}
+	populate(f, g->roster, n->side, x, y);
+	net_rewind();
 }
 
 // read a file which is named by the user or lies next to the game data
@@ -7870,6 +8116,13 @@ static int seats_taken(void) {
 	return count;
 }
 
+// players and computers of the lobby
+static int seats_used(void) {
+	int count = seats_taken();
+	for (int k = 0; k < NET_PLAYERS; k++) count += state.net.seats[k].state == SEAT_COMPUTER;
+	return count;
+}
+
 static void put_text(writer_t *w, const char *text, const int size) {
 	const int length = (int)SDL_strnlen(text, (size_t)size - 1);
 	for (int i = 0; i < size; i++) put(w, i < length ? (uint8_t)text[i] : 0, 1);
@@ -7887,11 +8140,11 @@ static void send_lobby(void) {
 	if (!n->host || n->started) return;
 	for (int i = 0; i < n->peers; i++) {
 		if (!n->peer[i].joined) continue;
-		uint8_t data[5 + 10 + MAP_NAME + NET_PLAYERS * (3 + NET_NAME)];
+		uint8_t data[5 + 11 + MAP_NAME + NET_PLAYERS * (3 + NET_NAME)];
 		writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
 		put(&w, (uint64_t)n->peer[i].seat, 1); put(&w, (uint64_t)n->starts, 1);
 		put(&w, n->rules.fog, 1); put(&w, n->rules.resources, 1); put(&w, n->rules.era, 1); put(&w, n->rules.units, 1); put(&w, n->rules.position, 1);
-		put(&w, (uint64_t)n->width, 2); put(&w, (uint8_t)(n->scenario + 1), 1); put_text(&w, n->map, MAP_NAME);
+		put(&w, (uint64_t)n->width, 2); put(&w, (uint8_t)(n->scenario + 1), 1); put(&w, n->loaded, 1); put_text(&w, n->map, MAP_NAME);
 		for (int k = 0; k < NET_PLAYERS; k++) {
 			const seat_t *seat = &n->seats[k];
 			put(&w, seat->state, 1); put(&w, seat->side, 1); put(&w, seat->ready, 1); put_name(&w, seat->name);
@@ -7948,7 +8201,7 @@ static void start_custom(void) {
 	populate(f, players, n->side, x, y);
 }
 
-// everybody has joined, the host hands out the slots and the map
+// everybody has joined or the match is started again, the host hands out the slots and the map
 static void net_begin_match(void) {
 	auto n = &state.net;
 	const blob_t f = host_map();
@@ -7963,27 +8216,31 @@ static void net_begin_match(void) {
 		const int k = SDL_rand_r(&seed, i + 1), t = slots[i];
 		slots[i] = slots[k]; slots[k] = t;
 	}
-	n->humans = 0;
-	for (int k = 0; k < NET_PLAYERS; k++) n->side[k] = n->row[k] = 0;
+	n->humans = n->computers = 0;
+	for (int k = 0; k < NET_PLAYERS; k++) n->side[k] = 0;
+	SDL_zero(n->names);
 	int next = 0;
 	for (int s = 0; s < NET_PLAYERS && next < count; s++) {
-		if (n->seats[s].state != SEAT_TAKEN) continue;
+		if (n->seats[s].state != SEAT_TAKEN && n->seats[s].state != SEAT_COMPUTER) continue;
 		const int slot = slots[next++];
-		n->humans |= 1 << slot;
-		n->row[slot] = s + 1;
 		n->side[slot] = n->seats[s].side ? n->seats[s].side - 1 : (int)rd8(sides, (size_t)slot) & 1;
+		if (n->seats[s].state == SEAT_COMPUTER) { n->computers |= 1 << slot; continue; }
+		n->humans |= 1 << slot;
+		SDL_strlcpy(n->names[slot], n->seats[s].name, NET_NAME);
 		if (s == n->seat) n->slot = slot;
 		for (int i = 0; i < n->peers; i++) if (n->peer[i].seat == s) n->peer[i].slot = slot;
 	}
-	writer_t w = { .data = SDL_malloc(f.size + 64), .max = f.size + 64 };
+	n->round++;
+	writer_t w = { .data = SDL_malloc(5 + START_HEADER + f.size), .max = 5 + START_HEADER + f.size };
 	if (!w.data) fail("Out of memory");
 	for (int i = 0; i < n->peers; i++) {
 		w.size = 5;
 		put(&w, (uint64_t)n->peer[i].slot, 1); put(&w, (uint64_t)n->humans, 1); put(&w, (uint64_t)n->speed, 1);
-		put(&w, n->rules.fog, 1); put(&w, n->rules.resources, 1); put(&w, n->rules.era, 1); put(&w, n->rules.units, 1); put(&w, 0, 1);
+		put(&w, n->rules.fog, 1); put(&w, n->rules.resources, 1); put(&w, n->rules.era, 1); put(&w, n->rules.units, 1); put(&w, (uint64_t)n->computers, 1);
 		put(&w, match, 8);
 		for (int k = 0; k < NET_PLAYERS; k++) put(&w, (uint64_t)n->side[k], 1);
-		for (int k = 0; k < NET_PLAYERS; k++) put(&w, (uint64_t)n->row[k], 1);
+		for (int k = 0; k < NET_PLAYERS; k++) put_name(&w, n->names[k]);
+		put(&w, n->round, 1);
 		memcpy(w.data + w.size, f.data, f.size); w.size += f.size;
 		net_send(&n->peer[i], MSG_START, &w);
 	}
@@ -8030,14 +8287,47 @@ static void host_finish(const int turn) {
 	net_broadcast(MSG_TURN, &w);
 }
 
+// The messages of the players are shown one below the other, each one replaces the oldest line.
+static void show_chat(const int from, const char *text) {
+	auto c = &state.chat;
+	SDL_snprintf(c->line[c->next].text, sizeof(c->line[0].text), "%s - %s", state.game.names[from], text);
+	c->line[c->next].until = SDL_GetTicks() + CHAT_TIME;
+	c->next = (c->next + 1) % CHAT_LINES;
+}
+
+static void put_chat(const peer_t *p, const int from, const int mask, const char *text) {
+	uint8_t data[5 + 2 + CHAT_TEXT];
+	writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
+	put(&w, (uint64_t)from, 1); put(&w, (uint64_t)mask, 1); put_text(&w, text, CHAT_TEXT);
+	net_send(p, MSG_CHAT, &w);
+}
+
+// the host passes a message on to those who shall read it
+static void relay_chat(const int from, const int mask, const char *text) {
+	const auto n = &state.net;
+	if (from != n->slot && (mask >> n->slot & 1)) show_chat(from, text);
+	for (int i = 0; i < n->peers; i++) if (n->peer[i].joined && n->peer[i].slot != from && (mask >> n->peer[i].slot & 1)) put_chat(&n->peer[i], from, mask, text);
+}
+
+static void send_chat(const char *text) {
+	const auto n = &state.net;
+	const int mask = state.chat.mask & state.game.people & ~(1 << n->slot);
+	if (!text[0] || !mask || !n->started) return;
+	if (n->host) relay_chat(n->slot, mask, text);
+	else put_chat(&n->peer[0], n->slot, mask, text);
+	message(localized(STR_MESSAGES, 63, "* Message sent *"));
+}
+
 // handle one message of another computer
+static bool resume_match(const uint8_t *data, size_t size, int slot);
+
 static void net_message(peer_t *p, const int type, const blob_t b) {
 	auto n = &state.net;
 	if (n->host && type == MSG_HELLO && !n->started && !p->joined) {
 		if (rd8(b, 0) != NET_VERSION || rd8(b, 1) != (uint32_t)ids->full) { send_bye(p, BYE_VERSION); p->rejected = true; return; }
 		int seat = 1;
 		while (seat < NET_PLAYERS && n->seats[seat].state != SEAT_OPEN) seat++;
-		if (seat == NET_PLAYERS || seats_taken() >= n->starts) { send_bye(p, BYE_FULL); p->rejected = true; return; }
+		if (seat == NET_PLAYERS || seats_used() >= n->starts) { send_bye(p, BYE_FULL); p->rejected = true; return; }
 		p->joined = true;
 		p->seat = seat;
 		n->seats[seat] = (seat_t){ .state = SEAT_TAKEN, .side = (uint8_t)(rd8(b, 2) % 3) };
@@ -8054,10 +8344,10 @@ static void net_message(peer_t *p, const int type, const blob_t b) {
 	if (!n->host && type == MSG_LOBBY && !n->started) {
 		n->seat = (int)rd8(b, 0) % NET_PLAYERS; n->starts = (int)SDL_min(rd8(b, 1), NET_PLAYERS);
 		n->rules = (rules_t){ (uint8_t)rd8(b, 2), (uint8_t)rd8(b, 3), (uint8_t)rd8(b, 4), (uint8_t)rd8(b, 5), (uint8_t)rd8(b, 6), 0 };
-		n->width = (int)rd16(b, 7); n->scenario = (int)rd8(b, 9) - 1; get_text(b, 10, n->map, MAP_NAME);
+		n->width = (int)rd16(b, 7); n->scenario = (int)rd8(b, 9) - 1; n->loaded = rd8(b, 10) != 0; get_text(b, 11, n->map, MAP_NAME);
 		for (int k = 0; k < NET_PLAYERS; k++) {
-			const size_t at = 10 + MAP_NAME + (size_t)k * (3 + NET_NAME);
-			n->seats[k] = (seat_t){ .state = (uint8_t)(rd8(b, at) % 3), .side = (uint8_t)(rd8(b, at + 1) % 3), .ready = rd8(b, at + 2) != 0 };
+			const size_t at = 11 + MAP_NAME + (size_t)k * (3 + NET_NAME);
+			n->seats[k] = (seat_t){ .state = (uint8_t)(rd8(b, at) % 4), .side = (uint8_t)(rd8(b, at + 1) % 3), .ready = rd8(b, at + 2) != 0 };
 			get_name(b, at + 3, n->seats[k].name);
 		}
 		n->answered = true;
@@ -8073,19 +8363,36 @@ static void net_message(peer_t *p, const int type, const blob_t b) {
 	}
 	if (n->host && type == MSG_ORDERS && n->started) {
 		const int turn = (int)rd32(b, 0), count = (int)rd8(b, 12);
-		if (turn < n->turns || turn >= n->turns + NET_RING || count > NET_ACTIONS || b.size < 13 + (size_t)count * ACTION_SIZE) return;
+		if (rd8(b, 13) != n->round) return; // they belong to the match before the restart
+		if (turn < n->turns || turn >= n->turns + NET_RING || count > NET_ACTIONS || b.size < 14 + (size_t)count * ACTION_SIZE) return;
 		action_t actions[NET_ACTIONS];
-		for (int i = 0; i < count; i++) actions[i] = get_action(b, 13 + (size_t)i * ACTION_SIZE);
+		for (int i = 0; i < count; i++) actions[i] = get_action(b, 14 + (size_t)i * ACTION_SIZE);
 		host_collect(p->slot, turn, rd32(b, 4) | (uint64_t)rd32(b, 8) << 32, actions, count);
 		host_finish(turn);
 		return;
 	}
-	if (!n->host && type == MSG_START && !n->started && b.size > START_HEADER) {
+	if (type == MSG_CHAT && n->started && b.size >= 2 + CHAT_TEXT) {
+		char text[CHAT_TEXT];
+		get_text(b, 2, text, CHAT_TEXT);
+		if (n->host) relay_chat(p->slot, (int)rd8(b, 1), text);
+		else show_chat((int)rd8(b, 0) % NET_PLAYERS, text);
+		return;
+	}
+	if (!n->host && type == MSG_RESUME && b.size > RESUME_HEADER) {
+		for (int k = 0; k < NET_PLAYERS; k++) get_name(b, 2 + (size_t)k * NET_NAME, n->names[k]);
+		n->round = (uint8_t)rd8(b, 1);
+		if (!resume_match(b.data + RESUME_HEADER, b.size - RESUME_HEADER, (int)rd8(b, 0) % NET_PLAYERS)) net_abort(localized(STR_MESSAGES, 22, "The game cannot be loaded."));
+		return;
+	}
+	if (!n->host && type == MSG_START && b.size > START_HEADER) {
 		n->slot = (int)rd8(b, 0) % NET_PLAYERS; n->humans = (int)rd8(b, 1); n->speed = (int)SDL_min(rd8(b, 2), SLIDER_MAX);
 		n->rules = (rules_t){ .fog = (uint8_t)rd8(b, 3), .resources = (uint8_t)rd8(b, 4), .era = (uint8_t)(rd8(b, 5) % 4), .units = (uint8_t)rd8(b, 6) };
+		n->computers = (int)rd8(b, 7);
+		n->loaded = false;
 		const uint64_t seed = rd32(b, 8) | (uint64_t)rd32(b, 12) << 32;
 		for (int k = 0; k < NET_PLAYERS; k++) n->side[k] = rd8(b, 16 + (size_t)k) != 0;
-		for (int k = 0; k < NET_PLAYERS; k++) n->row[k] = (int)SDL_min(rd8(b, 16 + NET_PLAYERS + (size_t)k), NET_PLAYERS);
+		for (int k = 0; k < NET_PLAYERS; k++) get_name(b, 16 + NET_PLAYERS + (size_t)k * NET_NAME, n->names[k]);
+		n->round = (uint8_t)rd8(b, START_HEADER - 1);
 		const blob_t map = { b.data + START_HEADER, b.size - START_HEADER };
 		if (!check_map(map)) { net_abort(localized(STR_MESSAGES, 11, "The map is damaged.")); return; }
 		start_match(map, seed);
@@ -8103,7 +8410,7 @@ static void net_message(peer_t *p, const int type, const blob_t b) {
 }
 
 // a client is gone: its units leave the match, the host goes on without it
-static void net_drop(const int index) {
+static void net_drop(const int index, const bool thrown) {
 	auto n = &state.net;
 	peer_t *p = &n->peer[index];
 	const int slot = p->slot;
@@ -8120,9 +8427,27 @@ static void net_drop(const int index) {
 		return;
 	}
 	// the order to leave is added to the next turn of the host
-	if (n->outgoing < (int)SDL_arraysize(n->out)) n->out[n->outgoing++] = (action_t){ .kind = DO_QUIT, .player = (uint8_t)slot };
+	if (n->outgoing < (int)SDL_arraysize(n->out)) n->out[n->outgoing++] = (action_t){ .kind = DO_QUIT, .player = (uint8_t)slot, .arg = thrown };
+	n->seats[seat] = (seat_t){ .state = SEAT_CLOSED }; // it stays away if the match is started again
 	n->humans &= ~(1 << slot);
 	for (int i = 0; i < NET_RING; i++) if (n->pending[i].number >= n->turns) host_finish(n->pending[i].number);
+}
+
+// the players whose orders are missing, the host knows it
+static int missing_players(void) {
+	const auto n = &state.net;
+	const int turn = state.game.tick / NET_TICKS;
+	const auto p = &n->pending[turn % NET_RING];
+	return n->host ? n->humans & ~(1 << n->slot) & ~(p->number == turn ? p->mask : 0) : 0;
+}
+
+static void throw_out(const int players) {
+	auto n = &state.net;
+	for (int i = n->peers - 1; i >= 0; i--) {
+		if (!n->peer[i].joined || !(players >> n->peer[i].slot & 1)) continue;
+		send_bye(&n->peer[i], BYE_KICKED);
+		net_drop(i, true);
+	}
 }
 
 // answer the computers which search for games, or collect the answers to the own search
@@ -8143,7 +8468,7 @@ static void lan_poll(void) {
 			uint8_t data[8 + NET_NAME];
 			writer_t w = { .data = data, .max = sizeof(data) };
 			put(&w, 'W', 1); put(&w, '2', 1); put(&w, '!', 1); put(&w, NET_VERSION, 1); put(&w, (uint64_t)ids->full, 1);
-			put(&w, (uint64_t)seats_taken(), 1); put(&w, (uint64_t)n->starts, 1); put(&w, (uint8_t)(n->scenario + 1), 1); put_name(&w, n->name);
+			put(&w, (uint64_t)seats_used(), 1); put(&w, (uint64_t)n->starts, 1); put(&w, (uint8_t)(n->scenario + 1), 1); put_name(&w, n->name);
 			NET_SendDatagram(n->lan, d->addr, d->port, data, (int)w.size);
 		} else if (fits && !n->active && rd8(b, 2) == '!') {
 			int k = 0;
@@ -8199,7 +8524,7 @@ static void net_poll(void) {
 		memmove(p->data, p->data + done, (size_t)(p->size - done)); p->size -= done;
 		if (!lost) continue;
 		if (!n->host) { net_abort(phrase(PHRASE_LOST)); return; }
-		net_drop(i--);
+		net_drop(i--, false);
 	}
 	// the host of the command line does not wait for anybody to press a button
 	if (n->active && n->host && !n->started && n->automatic && seats_taken() >= n->automatic) net_begin_match();
@@ -8216,7 +8541,8 @@ static uint64_t game_hash(void) {
 		const int values[] = { i, u->type, u->owner, u->order, u->x, u->y, u->ox, u->oy, u->hp, u->train, u->research, u->mana, u->target, u->tx, u->ty, u->carry, u->mine, u->value, u->timer, u->invisible + u->armored + u->bloodlust + u->haste + u->shield };
 		for (int k = 0; k < (int)SDL_arraysize(values); k++) *mix = (*mix ^ (uint32_t)values[k]) * 0x100000001b3u;
 	}
-	for (int k = 0; k < NET_PLAYERS; k++) *mix = (*mix ^ (uint32_t)(g->gold[k] + g->lumber[k] * 7 + g->oil[k] * 49) ^ g->researched[k]) * 0x100000001b3u;
+	for (int k = 0; k < NET_PLAYERS; k++) *mix = (*mix ^ (uint32_t)(g->gold[k] + g->lumber[k] * 7 + g->oil[k] * 49) ^ g->researched[k] ^ (uint64_t)g->allied[k] << 32) * 0x100000001b3u;
+	*mix = (*mix ^ (uint32_t)(g->people | g->shared << 8 | g->gone << 16) ^ (uint64_t)g->fallen << 32) * 0x100000001b3u;
 	for (int i = 0; i < g->width * g->height; i++) *mix = (*mix ^ g->map[i]) * 0x100000001b3u;
 	for (int i = 0; i < MISSILES_MAX; i++) if (g->missile[i].used) *mix = (*mix ^ (uint32_t)g->missile[i].x ^ (uint64_t)(uint32_t)g->missile[i].y << 32) * 0x100000001b3u;
 	for (int i = 0; i < EFFECTS_MAX; i++) if (g->effect[i].used) *mix = (*mix ^ (uint32_t)g->effect[i].x ^ (uint64_t)(uint32_t)g->effect[i].y << 32) * 0x100000001b3u;
@@ -8231,14 +8557,18 @@ static bool net_turn(void) {
 	if (g->tick % NET_TICKS) return true;
 	const int turn = g->tick / NET_TICKS;
 	auto t = &n->turn[turn % NET_RING];
-	if (turn >= NET_DELAY && (!t->ready || t->number != turn)) return false;
+	if (turn >= n->first + NET_DELAY && (!t->ready || t->number != turn)) {
+		if (!n->waiting) n->waiting = SDL_GetTicks();
+		return false;
+	}
+	n->waiting = 0;
 	const uint64_t hash = game_hash();
 	const int count = SDL_min(n->outgoing, NET_ACTIONS);
 	action_t actions[NET_ACTIONS];
 	memcpy(actions, n->out, (size_t)count * sizeof(actions[0]));
 	n->outgoing -= count;
 	memmove(n->out, n->out + count, (size_t)n->outgoing * sizeof(n->out[0]));
-	if (turn >= NET_DELAY) {
+	if (turn >= n->first + NET_DELAY) {
 		for (int i = 0; i < t->count; i++) execute(&t->action[i]);
 		t->ready = false;
 	}
@@ -8247,9 +8577,9 @@ static bool net_turn(void) {
 		host_collect(n->slot, turn + NET_DELAY, hash, actions, count);
 		host_finish(turn + NET_DELAY);
 	} else {
-		uint8_t data[5 + 13 + NET_ACTIONS * ACTION_SIZE];
+		uint8_t data[5 + 14 + NET_ACTIONS * ACTION_SIZE];
 		writer_t w = { .data = data, .size = 5, .max = sizeof(data) };
-		put(&w, (uint64_t)(turn + NET_DELAY), 4); put(&w, hash, 8); put(&w, (uint64_t)count, 1);
+		put(&w, (uint64_t)(turn + NET_DELAY), 4); put(&w, hash, 8); put(&w, (uint64_t)count, 1); put(&w, n->round, 1);
 		for (int i = 0; i < count; i++) put_action(&w, &actions[i]);
 		net_send(&n->peer[0], MSG_ORDERS, &w);
 	}
@@ -8430,13 +8760,17 @@ static int list_items(const int list, const char *items[8]) {
 		[LIST_ERA] = { 10, 21, 22, 23 }, [LIST_UNITS] = { 10, 18 }, [LIST_POSITION] = { 17, 16 } };
 	static const int counts[] = { [LIST_SIDE] = 3, [LIST_FOG] = 2, [LIST_RESOURCES] = 4, [LIST_ERA] = 4, [LIST_UNITS] = 2, [LIST_POSITION] = 2 };
 	if (list == LIST_CALL) { items[0] = game_text(60, 1); items[1] = game_text(60, 0); return 2; }
-	if (list == LIST_TYPE) { for (int i = 0; i < 2; i++) items[i] = game_text(STR_SCENARIOS, i); return 2; }
+	if (list == LIST_TYPE) { const int count = n->custom ? 2 : 3; for (int i = 0; i < count; i++) items[i] = game_text(STR_SCENARIOS, i); return count; } // only a lobby continues matches
 	if (list == LIST_PLAYERS) { for (int i = 0; i < 3; i++) items[i] = game_text(STR_SCENARIOS, 10 + i); return 3; }
 	if (list == LIST_SIZE) { for (int i = 0; i < 5; i++) items[i] = game_text(STR_SCENARIOS, 5 + i); return 5; }
 	if (list == LIST_ENEMIES) { items[0] = game_text(STR_VALUES, 10); for (int i = 1; i < 8; i++) items[i] = game_text(STR_VALUES, 25 + i); return 8; }
 	if (list >= LIST_SEAT) {
 		if (n->seats[list - LIST_SEAT].state == SEAT_TAKEN) { items[0] = n->seats[list - LIST_SEAT].name; items[1] = game_text(STR_VALUES, 9); return 2; }
-		items[0] = game_text(STR_VALUES, 5); items[1] = game_text(STR_VALUES, 7); return 2;
+		int count = 0;
+		items[count++] = game_text(STR_VALUES, 5);
+		if (!n->loaded) items[count++] = game_text(STR_VALUES, 6);
+		items[count++] = game_text(STR_VALUES, 7);
+		return count;
 	}
 	for (int i = 0; i < counts[list]; i++) items[i] = game_text(STR_VALUES, values[list][i]);
 	return counts[list];
@@ -8450,7 +8784,10 @@ static int list_current(const int list) {
 	if (list == LIST_PLAYERS) return state.mp.players;
 	if (list == LIST_SIZE) return state.mp.size;
 	if (list == LIST_ENEMIES) return n->rules.enemies % 8;
-	if (list >= LIST_SEAT) return n->seats[list - LIST_SEAT].state == SEAT_CLOSED;
+	if (list >= LIST_SEAT) {
+		const int seat = n->seats[list - LIST_SEAT].state;
+		return seat == SEAT_COMPUTER ? 1 : seat == SEAT_CLOSED ? 2 - n->loaded : 0;
+	}
 	if (list == LIST_SIDE) return (n->seats[n->seat].side + 2) % 3;
 	if (list == LIST_FOG) return !n->rules.fog;
 	if (list == LIST_RESOURCES) return n->rules.resources % 4;
@@ -8511,8 +8848,14 @@ static void draw_box(const int x, const int y, const int w, const int h) {
 
 static const char *scenario_name(const int scenario) { return scenario >= 0 ? game_text(STR_SCENARIOS, SCENARIO_TEXT + scenario % SCENARIOS) : state.net.map; }
 
-// name, players and size of a map of the dialog, the files follow the built in ones
+// name, players and size of a map of the dialog, the files follow the built in ones and saved matches the files
+enum { SAVED_FIRST = SCENARIOS + MAPS_MAX };
 static const char *scenario_facts(const int pick, int *players, int *width) {
+	if (pick >= SAVED_FIRST) {
+		const auto save = &state.saves.list[pick - SAVED_FIRST];
+		*players = save->players; *width = save->width;
+		return save->name;
+	}
 	if (pick >= SCENARIOS) {
 		const mapfile_t *map = &state.mp.maps[pick - SCENARIOS];
 		*players = map->players; *width = map->width;
@@ -8530,10 +8873,12 @@ static const char *scenario_facts(const int pick, int *players, int *width) {
 // the scenarios which pass the filters of the dialog
 static int filtered(int list[SCENARIOS + MAPS_MAX]) {
 	int count = 0;
-	const int first = state.mp.type ? SCENARIOS : 0, last = state.mp.type ? SCENARIOS + state.mp.map_count : SCENARIOS;
+	static const int firsts[] = { 0, SCENARIOS, SAVED_FIRST };
+	const int first = firsts[state.mp.type], last = first + (state.mp.type == 2 ? state.saves.count : state.mp.type ? state.mp.map_count : SCENARIOS);
 	for (int i = first; i < last; i++) {
 		int players, width;
 		scenario_facts(i, &players, &width);
+		if (state.mp.type < 2 && players < 2) continue; // a saved match can also have one player who is left
 		if ((state.mp.players == 1 && players > 4) || (state.mp.players == 2 && players < 5)) continue;
 		if (state.mp.size && width != 32 * state.mp.size) continue; // 32, 64, 96 and 128
 		list[count++] = i;
@@ -8542,25 +8887,33 @@ static int filtered(int list[SCENARIOS + MAPS_MAX]) {
 }
 
 // open the dialog with the current map, the files are searched again every time
+static void list_saves(void);
+
 static void open_scenarios(void) {
 	const auto n = &state.net;
 	auto m = &state.mp;
 	find_maps();
+	if (!n->custom) list_saves();
 	m->scenarios = true;
 	if (n->custom) m->players = 0;
 	m->scroll = 0;
-	m->type = n->scenario < 0;
-	m->pick = n->scenario;
-	for (int i = 0; n->scenario < 0 && i < m->map_count; i++) if (!SDL_strcmp(m->maps[i].name, n->map)) m->pick = SCENARIOS + i;
+	m->type = n->loaded ? 2 : n->scenario < 0;
+	m->pick = n->loaded ? -1 : n->scenario;
+	for (int i = 0; n->loaded && i < state.saves.count; i++) if (state.saves.list[i].slot == n->saved - 1) m->pick = SAVED_FIRST + i;
+	for (int i = 0; m->type == 1 && i < m->map_count; i++) if (!SDL_strcmp(m->maps[i].name, n->map)) m->pick = SCENARIOS + i;
 	int list[SCENARIOS + MAPS_MAX];
 	const int count = filtered(list);
 	for (int i = 0; i < count; i++) if (list[i] == m->pick) m->scroll = SDL_max(i - SCENARIO_ROWS + 1, 0); // show it
 }
 
+static bool pick_save(int slot);
+
 // use the map of the dialog, false if its file cannot be read anymore
 static bool pick_scenario(void) {
 	auto m = &state.mp;
 	if (m->pick < 0) return false;
+	if (m->pick >= SAVED_FIRST) return pick_save(state.saves.list[m->pick - SAVED_FIRST].slot);
+	state.net.loaded = false;
 	if (m->pick >= SCENARIOS) {
 		const mapfile_t *map = &m->maps[m->pick - SCENARIOS];
 		blob_t f = {};
@@ -8625,8 +8978,8 @@ static void draw_scenarios(void) {
 		SDL_snprintf(line, sizeof(line), "%d x %d", width, width);
 		label(x + 8, y + 266, line, TEXT_YELLOW);
 		label(x + 8, y + 284, game_text(STR_SCENARIOS, 12 + clampi(players, 1, 8)), TEXT_YELLOW);
-	} else if (state.mp.type && !state.mp.map_count) label(x + 28, top + 6, phrase(PHRASE_NO_MAPS), TEXT_WHITE);
-	mp_button(x + 44, y + 318, 106, game_text(STR_SCENARIO_DIALOG, 1), SPOT_PICK, players > 0 && players >= seats_taken());
+	} else if (state.mp.type == 1 && !state.mp.map_count) label(x + 28, top + 6, phrase(PHRASE_NO_MAPS), TEXT_WHITE);
+	mp_button(x + 44, y + 318, 106, game_text(STR_SCENARIO_DIALOG, 1), SPOT_PICK, players > 0 && players >= seats_used());
 	mp_button(x + 188, y + 318, 106, game_text(STR_SCENARIO_DIALOG, 2), SPOT_CLOSE, true);
 }
 
@@ -8643,35 +8996,36 @@ static void draw_setup(void) {
 		const seat_t *seat = &n->seats[k];
 		const int y = 48 + k * 24;
 		if (seat->state == SEAT_TAKEN) all_ready &= seat->ready;
-		const char *value = seat->state == SEAT_TAKEN ? seat->name : game_text(STR_VALUES, seat->state == SEAT_OPEN ? 5 : 7);
+		const char *value = seat->state == SEAT_TAKEN ? seat->name : game_text(STR_VALUES, seat->state == SEAT_OPEN ? 5 : seat->state == SEAT_COMPUTER ? 6 : 7);
 		if (k == n->seat) label(36, y + 3, value, TEXT_WHITE);
 		else draw_list(LIST_SEAT + k, 36, y - 4, 156, value, n->host && k < n->starts);
-		label(203, y + 3, seat->state == SEAT_TAKEN ? (seat->ready ? game_text(STR_SETUP, 3) : "-") : "_", TEXT_WHITE);
+		label(203, y + 3, seat->state == SEAT_COMPUTER || (seat->state == SEAT_TAKEN && seat->ready) ? game_text(STR_SETUP, 3) : seat->state == SEAT_TAKEN ? "-" : "_", TEXT_WHITE);
 	}
 
 	const seat_t *own = &n->seats[n->seat];
+	const bool rules = n->host && !n->loaded; // those of a saved match cannot be changed
 	static const int labels[][3] = { { 4, 40, 256 }, { 5, 40, 306 }, { 6, 40, 356 }, { 7, 220, 256 }, { 8, 220, 306 }, { 9, 220, 356 }, { 10, 400, 256 } };
 	for (int i = 0; i < 7; i++) label(labels[i][1], labels[i][2], game_text(STR_SETUP, labels[i][0]), TEXT_WHITE);
 	static const int sides[] = { 10, 19, 20 };
-	draw_list(LIST_SIDE, 44, 274, 124, game_text(STR_VALUES, sides[own->side % 3]), true);
-	draw_list(LIST_FOG, 44, 324, 124, game_text(STR_VALUES, n->rules.fog ? 14 : 15), n->host);
+	draw_list(LIST_SIDE, 44, 274, 124, game_text(STR_VALUES, sides[own->side % 3]), !n->loaded);
+	draw_list(LIST_FOG, 44, 324, 124, game_text(STR_VALUES, n->rules.fog ? 14 : 15), rules);
 	draw_fixed(44, 374, 124, game_text(STR_VALUES, 24)); // cheats would change one computer only
 	static const int stocks[] = { 10, 11, 12, 13 }, eras[] = { 10, 21, 22, 23 };
-	draw_list(LIST_RESOURCES, 224, 274, 144, game_text(STR_VALUES, stocks[n->rules.resources % 4]), n->host);
-	draw_list(LIST_ERA, 224, 324, 144, game_text(STR_VALUES, eras[n->rules.era % 4]), n->host);
-	draw_list(LIST_POSITION, 224, 374, 144, game_text(STR_VALUES, n->rules.position ? 17 : 16), n->host);
-	draw_list(LIST_UNITS, 404, 274, 180, game_text(STR_VALUES, n->rules.units ? 18 : 10), n->host);
+	draw_list(LIST_RESOURCES, 224, 274, 144, game_text(STR_VALUES, stocks[n->rules.resources % 4]), rules);
+	draw_list(LIST_ERA, 224, 324, 144, game_text(STR_VALUES, eras[n->rules.era % 4]), rules);
+	draw_list(LIST_POSITION, 224, 374, 144, game_text(STR_VALUES, n->rules.position ? 17 : 16), rules);
+	draw_list(LIST_UNITS, 404, 274, 180, game_text(STR_VALUES, n->rules.units ? 18 : 10), rules);
 
 	char line[96];
 	int players = n->starts;
 	label(16, 408, game_text(STR_SETUP, 11), TEXT_WHITE);
-	label(8, 428, game_text(STR_VALUES, n->scenario >= 0 ? 0 : 1), TEXT_WHITE);
-	SDL_snprintf(line, sizeof(line), "%s (%d x %d, %d)", scenario_name(n->scenario), n->width, n->width, players);
+	label(8, 428, game_text(STR_VALUES, n->loaded ? 2 : n->scenario >= 0 ? 0 : 1), TEXT_WHITE);
+	SDL_snprintf(line, sizeof(line), "%s (%d x %d, %d)", n->loaded ? n->map : scenario_name(n->scenario), n->width, n->width, players);
 	label(8, 444, line, TEXT_WHITE);
 
 	if (n->host) {
 		mp_button(400, 360, 224, phrase(PHRASE_CHOOSE), SPOT_SCENARIOS, true);
-		mp_button(400, 400, 224, phrase(PHRASE_START), SPOT_START, seats_taken() > 1 && all_ready && seats_taken() <= n->starts);
+		mp_button(400, 400, 224, phrase(PHRASE_START), SPOT_START, all_ready && (n->loaded || (seats_used() > 1 && seats_used() <= n->starts)));
 		mp_button(400, 440, 224, phrase(PHRASE_CANCEL), SPOT_CANCEL, true);
 	} else {
 		mp_button(400, 400, 224, phrase(own->ready ? PHRASE_NOT_READY : PHRASE_READY), SPOT_READY, true);
@@ -8866,13 +9220,14 @@ static void choose(const int list, const int item) {
 	else if (list == LIST_ENEMIES) n->rules.enemies = (uint8_t)item;
 	else if (list >= LIST_SEAT) {
 		seat_t *seat = &n->seats[list - LIST_SEAT];
-		if (seat->state != SEAT_TAKEN) seat->state = item ? SEAT_CLOSED : SEAT_OPEN;
+		static const uint8_t states[] = { SEAT_OPEN, SEAT_COMPUTER, SEAT_CLOSED };
+		if (seat->state != SEAT_TAKEN) seat->state = states[(item && n->loaded ? 2 : item) % 3];
 		else if (item == 1) {
 			for (int i = 0; i < n->peers; i++) {
 				if (n->peer[i].seat != list - LIST_SEAT || !n->peer[i].joined) continue;
 				send_bye(&n->peer[i], BYE_KICKED);
 				NET_WaitUntilStreamSocketDrained(n->peer[i].socket, 200);
-				net_drop(i);
+				net_drop(i, true);
 				break;
 			}
 		}
@@ -8886,6 +9241,8 @@ static void choose(const int list, const int item) {
 		send_lobby();
 	}
 }
+
+static const char *host_resume(int slot);
 
 static void click_spot(const spot_t p) {
 	auto n = &state.net;
@@ -8916,14 +9273,20 @@ static void click_spot(const spot_t p) {
 		case SPOT_CLOSE: state.mp.scenarios = false; break;
 		case SPOT_PICK:
 			state.mp.scenarios = false;
-			if (!pick_scenario()) { SDL_strlcpy(state.mp.notice, game_text(40, 9), sizeof(state.mp.notice)); break; }
+			if (!pick_scenario()) { SDL_strlcpy(state.mp.notice, game_text(40, state.mp.pick >= SAVED_FIRST ? 22 : 9), sizeof(state.mp.notice)); break; }
 			for (int k = 1; k < NET_PLAYERS; k++) { // rows without a start position are closed, the others open again
 				seat_t *seat = &n->seats[k];
-				if (seat->state != SEAT_TAKEN) seat->state = k < n->starts ? SEAT_OPEN : SEAT_CLOSED;
+				if (seat->state != SEAT_TAKEN) seat->state = k >= n->starts ? SEAT_CLOSED : seat->state == SEAT_COMPUTER && !n->loaded ? SEAT_COMPUTER : SEAT_OPEN;
 			}
 			send_lobby();
 			break;
-		case SPOT_START: if (n->custom) start_custom(); else net_begin_match(); break;
+		case SPOT_START: {
+			if (n->custom) { start_custom(); break; }
+			if (!n->loaded) { net_begin_match(); break; }
+			const char *error = host_resume(n->saved - 1);
+			if (error) SDL_strlcpy(state.mp.notice, error, sizeof(state.mp.notice));
+			break;
+		}
 		case SPOT_CANCEL: if (n->custom) { net_close(); open_menu(SCREEN_SINGLE); } else leave_lobby(); break;
 		case SPOT_SAVED: case SPOT_STORE: case SPOT_LOAD: case SPOT_DELETE: case SPOT_ABORT: case SPOT_YES: case SPOT_NO: click_saves(p); break;
 		case SPOT_READY: n->seats[n->seat].ready = !n->seats[n->seat].ready; send_choice(); break;
@@ -8959,6 +9322,7 @@ static char *input_field(size_t *size) {
 	if (state.mp.notice[0]) return nullptr;
 	if (state.ui.screen == SCREEN_NAME) { *size = NET_NAME; return state.mp.name; }
 	if (saves_open() && state.ui.screen == SCREEN_GAME && state.game.dialog == DIALOG_SAVE && !state.saves.question) { *size = SAVE_NAME; return state.saves.name; }
+	if (state.ui.screen == SCREEN_GAME && state.net.active && state.game.typing && !state.game.dialog) { *size = CHAT_TEXT; return state.game.typed; }
 	if (state.ui.screen == SCREEN_ADDRESS && !state.mp.call) { *size = sizeof(state.mp.address); return state.mp.address; }
 	return nullptr;
 }
@@ -9005,6 +9369,7 @@ static void mp_key(const SDL_Keycode key) {
 // A save game is a file with a header and the whole game, which consists of plain data only. The values of the units and
 // the upgrades are not part of it, they are taken from the map again.
 static const char SAVE_MAGIC[] = "ECHOWAR2";
+enum { SAVED_MATCH = 2 };
 
 static const char *save_path(const int slot, const char *extension) {
 	static char path[1100];
@@ -9012,32 +9377,51 @@ static const char *save_path(const int slot, const char *extension) {
 	return path;
 }
 
-// the size of the game in a save, older ones do not know the plans of the computers
-static size_t save_size(const save_t *h) { return h->version < 3 ? offsetof(typeof(state.game), plan) : sizeof(state.game); }
+// the size of the game in a save, older ones do not know the plans of the computers and the allies of a match
+static size_t save_size(const save_t *h) {
+	typedef typeof(state.game) game_t;
+	const size_t align = alignof(game_t);
+	return h->version < 3 ? offsetof(game_t, plan) : h->version < 4 ? (offsetof(game_t, allied) + align - 1) / align * align : sizeof(game_t);
+}
 
 static bool check_save(const save_t *h, const int64_t size) {
 	const int64_t map = size - (int64_t)(sizeof(*h) + save_size(h)); // only an own map follows the game
 	return !memcmp(h->magic, SAVE_MAGIC, sizeof(h->magic)) && h->version >= 1 && h->version <= SAVE_VERSION && h->size == save_size(h) &&
 		(h->scenario < 0 ? h->custom && map > MAP_NAME && map <= MAP_NAME + MAP_FILE_MAX : !map) &&
-		h->mission >= 0 && h->mission < MISSIONS && (h->race | 1) == 1 && h->scenario >= -1 && h->scenario < SCENARIOS && h->side < 3 && !h->name[SAVE_NAME - 1];
+		h->custom >= 0 && h->custom <= (h->version < 4 ? 1 : SAVED_MATCH) && h->mission >= 0 && h->mission < MISSIONS && (h->race | 1) == 1 && h->scenario >= -1 && h->scenario < SCENARIOS && h->side < 3 && !h->name[SAVE_NAME - 1];
 }
 
-// find all save games, the newest one is the first
+// the players who are needed to go on with a match
+static int needed_players(const typeof(state.game) *g) { return g->people & ~g->gone & ~g->fallen; }
+
+static int count_bits(int mask) {
+	int count = 0;
+	for (; mask; mask &= mask - 1) count++;
+	return count;
+}
+
+// find all save games, the newest one is the first. Matches can only be continued by the host of one.
 static void list_saves(void) {
 	auto s = &state.saves;
 	s->count = 0;
+	auto g = (typeof(state.game) *)SDL_malloc(sizeof(state.game));
+	if (!g) return;
 	for (int slot = 0; state.core.pref[0] && slot < SAVE_SLOTS; slot++) {
 		SDL_IOStream *io = SDL_IOFromFile(save_path(slot, "sav"), "rb");
 		if (!io) continue;
 		save_t h;
-		const bool ok = SDL_ReadIO(io, &h, sizeof(h)) == sizeof(h) && check_save(&h, SDL_GetIOSize(io));
+		bool ok = SDL_ReadIO(io, &h, sizeof(h)) == sizeof(h) && check_save(&h, SDL_GetIOSize(io)) && (h.custom == SAVED_MATCH) == state.net.active;
+		ok = ok && (h.custom != SAVED_MATCH || SDL_ReadIO(io, g, sizeof(*g)) == sizeof(*g));
 		SDL_CloseIO(io);
 		if (!ok) continue;
 		int i = s->count++;
 		for (; i > 0 && s->list[i - 1].time < h.time; i--) s->list[i] = s->list[i - 1];
 		s->list[i].slot = slot; s->list[i].time = h.time;
+		s->list[i].players = h.custom == SAVED_MATCH ? count_bits(needed_players(g)) : 0;
+		s->list[i].width = h.custom == SAVED_MATCH ? g->width : 0;
 		SDL_strlcpy(s->list[i].name, h.name, SAVE_NAME);
 	}
+	SDL_free(g);
 	s->chosen = s->count ? 0 : -1;
 	state.mp.scroll = 0;
 }
@@ -9046,7 +9430,8 @@ static void list_saves(void) {
 static bool save_game(const int slot, const char *name, const int dialog) {
 	if (!state.core.pref[0]) return false;
 	const auto n = &state.net;
-	const blob_t map = n->custom && n->scenario < 0 ? state.mp.file : (blob_t){};
+	const bool own = n->custom || n->active; // not a mission
+	const blob_t map = own && n->scenario < 0 ? state.mp.file : (blob_t){};
 	const size_t size = sizeof(save_t) + sizeof(state.game) + (map.data ? MAP_NAME + map.size : 0), start = offsetof(save_t, version);
 	uint8_t *data = SDL_calloc(1, size);
 	if (!data) return false;
@@ -9054,12 +9439,12 @@ static bool save_game(const int slot, const char *name, const int dialog) {
 	memcpy(h->magic, SAVE_MAGIC, sizeof(h->magic));
 	h->version = SAVE_VERSION; h->size = sizeof(state.game);
 	h->mission = state.mission; h->race = state.game.race;
-	h->custom = n->custom;
-	if (n->custom) { h->scenario = n->scenario; h->rules = n->rules; h->side = (uint8_t)n->seats[0].side; }
+	h->custom = n->active ? SAVED_MATCH : n->custom;
+	if (own) { h->scenario = n->scenario; h->rules = n->rules; h->side = (uint8_t)n->seats[0].side; }
 	SDL_GetCurrentTime(&h->time);
 	SDL_strlcpy(h->name, name, SAVE_NAME);
 	auto g = &state.game;
-	const int now = g->dialog;
+	const int now = g->dialog; // of the window which is open
 	g->dialog = dialog;
 	memcpy(data + sizeof(*h), g, sizeof(*g));
 	g->dialog = now;
@@ -9093,23 +9478,37 @@ static void update_save(void) {
 	for (int i = 0; i < UNITS_MAX; i++) g->unit[i].blocked = 0; // the byte has not been used
 }
 
+// Is this a save game? An own map which it brings along becomes the chosen one.
+static bool open_save(const uint8_t *data, const size_t size, save_t *h) {
+	const size_t start = offsetof(save_t, version);
+	if (size < sizeof(*h)) return false;
+	memcpy(h, data, sizeof(*h));
+	if (!check_save(h, (int64_t)size) || h->check != SDL_crc32(0, data + start, size - start)) return false;
+	if (h->scenario >= 0) return true;
+	const size_t head = sizeof(*h) + save_size(h);
+	const blob_t name = { data + head, MAP_NAME }, map = { data + head + MAP_NAME, size - head - MAP_NAME };
+	char text[MAP_NAME];
+	get_text(name, 0, text, MAP_NAME);
+	void *copy = check_map(map) ? SDL_malloc(map.size) : nullptr;
+	if (!copy) return false;
+	set_map((blob_t){ memcpy(copy, map.data, map.size), map.size }, text);
+	return true;
+}
+
+static void restore_game(const uint8_t *data, const save_t *h, const blob_t map) {
+	load_unit_data(pud_chunk(map, "UDTA"));
+	load_upgrade_data(pud_chunk(map, "UGRD"));
+	memset(&state.game, 0, sizeof(state.game));
+	memcpy(&state.game, data + sizeof(*h), save_size(h));
+	if (h->version == 1) update_save();
+}
+
 // continue a saved game, the current one is not touched if the file is damaged
 static bool load_game(const int slot) {
 	size_t size = 0;
 	uint8_t *data = SDL_LoadFile(save_path(slot, "sav"), &size);
-	if (!data) return false;
-	const size_t start = offsetof(save_t, version);
 	save_t h = {};
-	if (size >= sizeof(h)) memcpy(&h, data, sizeof(h));
-	if (!check_save(&h, (int64_t)size) || h.check != SDL_crc32(0, data + start, size - start)) { SDL_free(data); return false; }
-	if (h.scenario < 0) {
-		const blob_t name = { data + sizeof(h) + save_size(&h), MAP_NAME }, map = { name.data + MAP_NAME, size - sizeof(h) - save_size(&h) - MAP_NAME };
-		char text[MAP_NAME];
-		get_text(name, 0, text, MAP_NAME);
-		void *copy = check_map(map) ? SDL_malloc(map.size) : nullptr;
-		if (!copy) { SDL_free(data); return false; }
-		set_map((blob_t){ memcpy(copy, map.data, map.size), map.size }, text);
-	}
+	if (!data || !open_save(data, size, &h) || h.custom == SAVED_MATCH) { SDL_free(data); return false; }
 	auto n = &state.net;
 	net_reset();
 	n->custom = h.custom;
@@ -9119,12 +9518,7 @@ static bool load_game(const int slot) {
 		n->seats[0] = (seat_t){ .state = SEAT_TAKEN, .ready = true, .side = h.side };
 		read_map();
 	} else state.mission = h.mission;
-	const blob_t f = n->custom ? host_map() : res(ARC_MAIN, mission_map(h.race));
-	load_unit_data(pud_chunk(f, "UDTA"));
-	load_upgrade_data(pud_chunk(f, "UGRD"));
-	memset(&state.game, 0, sizeof(state.game));
-	memcpy(&state.game, data + sizeof(h), save_size(&h));
-	if (h.version == 1) update_save();
+	restore_game(data, &h, n->custom ? host_map() : res(ARC_MAIN, mission_map(h.race)));
 	SDL_free(data);
 	if (!n->custom) state.score = state.game.score;
 	reset_marks();
@@ -9133,6 +9527,144 @@ static bool load_game(const int slot) {
 	set_screen(SCREEN_GAME);
 	open_dialog(state.game.dialog);
 	return true;
+}
+
+// ---- Matches
+
+// A saved match can come from another computer: whatever is used as a position in a list has to be a valid one.
+static bool check_index(const int i) { return i >= -1 && i < UNITS_MAX; }
+static bool check_unit(const unit_t *u) {
+	const bool inside = on_map(u->x, u->y) && u->owner < PLAYERS && u->color < PLAYERS;
+	return inside && u->type < UNIT_TYPES && u->train <= UNIT_TYPES && u->build < UNIT_TYPES && u->research <= UPGRADES && u->spell < SPELLS && check_index(u->target) && check_index(u->mine);
+}
+
+static bool check_match(void) {
+	const auto g = &state.game;
+	bool ok = g->width >= 32 && g->width <= MAP_MAX && g->height == g->width && g->units >= 0 && g->units <= UNITS_MAX && g->tick >= 0 && g->tick < INT32_MAX / 2 &&
+		g->era >= 0 && g->era < 3 && (g->tiles == 2 || g->tiles == 10 || g->tiles == 18) && g->goal == GOAL_DESTROY;
+	for (int i = 0; ok && i < g->units; i++) ok = !g->unit[i].used || check_unit(&g->unit[i]);
+	for (int i = 0; ok && i < UNITS_MAX; i++) ok = check_index(g->plan[i].boat - 1);
+	for (int i = 0; ok && i < MISSILES_MAX; i++) {
+		const missile_t *m = &g->missile[i];
+		ok = !m->used || (check_unit(&m->from) && check_index(m->source) && check_index(m->target) && m->target_type < UNIT_TYPES && m->target_owner < PLAYERS);
+	}
+	for (int i = 0; ok && i < EFFECTS_MAX; i++) {
+		const effect_t *e = &g->effect[i];
+		ok = !e->used || (check_unit(&e->from) && check_index(e->source) && check_index(e->target) && e->target_type < UNIT_TYPES && e->target_owner < PLAYERS);
+	}
+	for (int i = 0; ok && i < RUNES_MAX; i++) ok = !g->rune[i].left || on_map(g->rune[i].x, g->rune[i].y);
+	for (int i = 0; ok && i < g->width * g->height; i++) ok = g->occupied[i] <= UNITS_MAX;
+	for (int i = 0; ok && i < NET_PLAYERS; i++) ok = g->nation[i] < 2;
+	return ok;
+}
+
+// Go on with a saved match in a slot, all computers do this with the same data. The names are those of the players of today.
+static bool resume_match(const uint8_t *data, const size_t size, const int slot) {
+	auto n = &state.net;
+	auto g = &state.game;
+	save_t h = {};
+	if (!open_save(data, size, &h) || h.custom != SAVED_MATCH) return false;
+	n->scenario = h.scenario;
+	n->rules = h.rules;
+	restore_game(data, &h, host_map());
+	if (!check_match() || !(needed_players(g) >> slot & 1)) { SDL_zerop(g); return false; }
+	n->loaded = true;
+	n->humans = needed_players(g);
+	n->computers = 0; // they are part of the game
+	n->speed = SDL_min(g->speed, SLIDER_MAX);
+	n->slot = slot;
+	for (int k = 0; k < NET_PLAYERS; k++) {
+		n->side[k] = g->nation[k];
+		if (n->humans >> k & 1) SDL_strlcpy(g->names[k], n->names[k], NET_NAME);
+		g->names[k][NET_NAME - 1] = 0;
+	}
+	// the rest belongs to the player who has saved it
+	g->player = slot;
+	g->race = g->nation[slot];
+	for (int i = 0; i < g->width * g->height; i++) g->explored[i] = g->seen[i] >> slot & 1;
+	g->selected = g->page = g->place = g->targeting = g->dialog = g->cheats = g->message_ticks = g->mark_ticks = g->target_ticks = 0;
+	g->over = g->typing = g->cheated = false;
+	hush();
+	state.sound.help = 0;
+	net_rewind();
+	set_screen(SCREEN_GAME);
+	move_camera(0, 0);
+	for (int i = g->units - 1; i >= 0; i--) if (g->unit[i].used && !g->unit[i].dying && g->unit[i].owner == slot) show_unit(i);
+	reset_marks();
+	update_sight();
+	return true;
+}
+
+// The host chooses a saved match for the lobby, it brings its rules.
+static bool pick_save(const int slot) {
+	auto n = &state.net;
+	const auto s = &state.saves;
+	size_t size = 0;
+	uint8_t *data = SDL_LoadFile(save_path(slot, "sav"), &size);
+	save_t h = {};
+	const bool ok = data && size >= sizeof(h) && (memcpy(&h, data, sizeof(h)), check_save(&h, (int64_t)size)) && h.custom == SAVED_MATCH;
+	SDL_free(data);
+	if (!ok) return false;
+	for (int i = 0; i < s->count; i++) {
+		if (s->list[i].slot != slot) continue;
+		n->starts = s->list[i].players; n->width = s->list[i].width;
+		SDL_strlcpy(n->map, s->list[i].name, MAP_NAME);
+	}
+	n->rules = h.rules;
+	n->scenario = h.scenario;
+	n->saved = slot + 1;
+	n->loaded = true;
+	return true;
+}
+
+// The host continues a saved match from the lobby or during another one, or returns why this is not possible. Players
+// get the slot which belongs to their name, all others one of the rest.
+static const char *host_resume(const int slot) {
+	auto n = &state.net;
+	size_t size = 0;
+	uint8_t *data = SDL_LoadFile(save_path(slot, "sav"), &size);
+	save_t h = {};
+	auto g = (typeof(state.game) *)SDL_malloc(sizeof(state.game));
+	const char *error = localized(STR_MESSAGES, 22, "The game cannot be loaded.");
+	if (!data || !g || size < sizeof(h) || (memcpy(&h, data, sizeof(h)), !check_save(&h, (int64_t)size)) || h.custom != SAVED_MATCH) { SDL_free(data); SDL_free(g); return error; }
+	memcpy(g, data + sizeof(h), sizeof(*g));
+	int need = needed_players(g), slots[NET_PLAYERS];
+	const int missing = count_bits(need) - seats_taken();
+	if (missing) {
+		SDL_free(data); SDL_free(g);
+		return missing > 0 ? localized(STR_MESSAGES, 15, "Not enough players to load the saved game.") : localized(STR_MESSAGES, 16, "Too many players to load the saved game.");
+	}
+	for (int pass = 0; pass < 2; pass++) for (int s = 0; s < NET_PLAYERS; s++) {
+		if (!pass) slots[s] = -1;
+		for (int k = 0; k < NET_PLAYERS && n->seats[s].state == SEAT_TAKEN && slots[s] < 0; k++) {
+			if ((need >> k & 1) && (pass || !SDL_strncasecmp(g->names[k], n->seats[s].name, NET_NAME))) { slots[s] = k; need &= ~(1 << k); }
+		}
+	}
+	SDL_free(g);
+	SDL_zero(n->names);
+	for (int s = 0; s < NET_PLAYERS; s++) if (slots[s] >= 0) SDL_strlcpy(n->names[slots[s]], n->seats[s].name, NET_NAME);
+	if (!resume_match(data, size, slots[n->seat])) { // the game which was running is lost
+		SDL_free(data);
+		net_abort(error);
+		return nullptr;
+	}
+	n->round++;
+	n->saved = slot + 1;
+	if (n->lan) { NET_DestroyDatagramSocket(n->lan); n->lan = nullptr; }
+	writer_t w = { .data = SDL_malloc(5 + RESUME_HEADER + size), .max = 5 + RESUME_HEADER + size };
+	if (!w.data) fail("Out of memory");
+	for (int i = 0; i < n->peers; i++) {
+		if (!n->peer[i].joined) continue;
+		n->peer[i].slot = slots[n->peer[i].seat];
+		w.size = 5;
+		put(&w, (uint64_t)n->peer[i].slot, 1); put(&w, n->round, 1);
+		for (int k = 0; k < NET_PLAYERS; k++) put_name(&w, n->names[k]);
+		memcpy(w.data + w.size, data, size); w.size += size;
+		net_send(&n->peer[i], MSG_RESUME, &w);
+	}
+	SDL_free(w.data);
+	SDL_free(data);
+	return nullptr;
 }
 
 static void type_name(const bool on) {
@@ -9207,7 +9739,10 @@ static void click_saves(const spot_t p) {
 		case SPOT_STORE: store_game(false); break;
 		case SPOT_LOAD:
 			if (!chosen) break;
-			if (load_game(s->list[s->chosen].slot)) type_name(false);
+			if (state.net.active) {
+				const char *error = host_resume(s->list[s->chosen].slot);
+				if (error) SDL_strlcpy(state.mp.notice, error, sizeof(state.mp.notice));
+			} else if (load_game(s->list[s->chosen].slot)) type_name(false);
 			else notice(22, "The game cannot be loaded.");
 			break;
 		case SPOT_DELETE: if (chosen) s->question = SPOT_DELETE; break;
@@ -9313,14 +9848,13 @@ static void stats_name(const int player, char *name, const size_t size) {
 	const auto n = &state.net;
 	const auto g = &state.game;
 	static const uint8_t nations[NET_PLAYERS] = { 47, 43, 49, 53, 55, 51, 45, 57 }; // of the humans, the clan of the orcs follows
-	const int row = n->active ? n->row[player] : 0;
 	const bool own = player == g->player;
 	char relation[32];
-	SDL_strlcpy(name, row ? n->seats[row - 1].name : "", size);
+	SDL_strlcpy(name, n->active ? g->names[player] : "", size);
 	if (*name && own) return;
 	if (!*name) SDL_strlcpy(name, game_text(STR_NATIONS, nations[player] + g->nation[player]), size);
 	trim(name);
-	SDL_strlcpy(relation, game_text(STR_NATIONS, own ? 31 : !n->active && g->ally[player] ? 33 : 32), sizeof(relation));
+	SDL_strlcpy(relation, game_text(STR_NATIONS, own ? 31 : (n->active ? g->allied[g->player] >> player & 1 : g->ally[player]) ? 33 : 32), sizeof(relation));
 	trim(relation);
 	SDL_strlcat(name, " - ", size); SDL_strlcat(name, relation, size);
 }

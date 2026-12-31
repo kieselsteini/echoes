@@ -36,7 +36,7 @@ bad=0
 printf '%s\n' $names | xargs -P "$jobs" -n 1 sh one.sh || bad=1
 [ -z "$network" ] && exit $bad
 
-for t in net_match net_battle net_menus; do cc -O2 ../$t.c -o $t $flags > $t.log 2>&1 || { echo "FAILED  $t (does not compile)"; bad=1; } & done; wait
+for t in net_match net_battle net_menus net_allies net_saved; do cc -O2 ../$t.c -o $t $flags > $t.log 2>&1 || { echo "FAILED  $t (does not compile)"; bad=1; } & done; wait
 
 # four computers play the same match, the game may not differ
 match() { # name ticks
@@ -48,13 +48,27 @@ match() { # name ticks
 }
 matches() { bad=0; match net_match 3000; match net_battle 2000; return $bad; }
 
-matches & matches=$! # they use another port than the menus
+
+# three players with chat, alliances and saved matches, the second program goes on with the match which the first one has saved
+group() { # name for the logs, program, the two clients, arguments behind the role
+	program=$2 log=$1 role2=$3 role3=$4; shift 4
+	"./$program" "$data" host "$@" > "$log.0.log" 2>&1 & sleep 2
+	"./$program" "$data" "$role2" "$@" > "$log.1.log" 2>&1 & sleep 1
+	"./$program" "$data" "$role3" "$@" > "$log.2.log" 2>&1 &
+	wait
+	if [ "$(cat "$log".[012].log | grep -c 'failed 0')" = 3 ] && ! grep -q 'runtime error' "$log".[012].log && python3 -I ../net_compare.py "$log.0.log" "$log.1.log" "$log.2.log" > "$log.log" 2>&1; then echo "ok      $log"; else echo "FAILED  $log (see build/$log.*.log)"; bad=1; fi
+}
+groups() { bad=0; group net_allies net_allies anna bert allies; group net_watch net_allies anna bert watch; group net_saved net_saved neu anna; return $bad; }
+
+matches & matches=$! # they use other ports than the menus
+groups & groups=$!
 
 # the menus: one opens a game, two others join it by address and by search
 ./net_menus "$data" host > net_menus.0.log 2>&1 & sleep 9
 ./net_menus "$data" join > net_menus.1.log 2>&1 & sleep 2
 ./net_menus "$data" lan > net_menus.2.log 2>&1
 wait $matches || bad=1
+wait $groups || bad=1
 wait
 if [ "$(cat net_menus.?.log | grep -c 'failed 0')" = 3 ]; then echo "ok      net_menus"; else echo "FAILED  net_menus (see build/net_menus.*.log)"; bad=1; fi
 exit $bad

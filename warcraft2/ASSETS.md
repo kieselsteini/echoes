@@ -823,6 +823,16 @@ Layouts of `REZDAT.WAR` (records as in "Screen layouts"): 42 choice of the conne
 Tables of `STRDAT.WAR`: 5 connection, 36 modem, 38 list of games, 40 errors, 44 and 45 lobby and its values, 51 name,
 60 connection types, 62 scenario dialog, 63 filters and the names of the scenarios (strings 22 to 49).
 
+Windows during a match: layout 66 with table 29 chooses the allies, layout 67 with table 30 who gets the messages. Both have
+one field for each of the seven others, a square of 16x16 beside it shows the color of the player. Table 43 has the names of
+the two buttons which open them, their place is *(assumed)*. Table 46 belongs to the window which waits for players, the
+entries 60 to 63 of table 40 tell who has lost or left and that a message has been sent.
+
+Rules from `WAR2.EXE`: a table of 16x16 bytes tells for each player who is an enemy, each row belongs to one player and is
+set by this player only. A match with several players left is won when none of them is a computer, everybody has ticked the
+shared victory and nobody is an enemy of somebody else in either direction. Up to seven messages of players are shown one
+below the other from 186,26 on as "name - text".
+
 The 28 built in scenarios are the maps 220 to 247 of `MAINDAT.WAR`. Their start positions are the units 94 and 95.
 
 ## The grid of ships, flyers and catapults
