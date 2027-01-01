@@ -2,7 +2,7 @@
 
 An engine for the original data files of **Victory**, the MS-DOS strategy game published by TopWare, written in C23 on top of SDL3, in a single source file ([victory.c](victory.c)).
 
-Graphics, sounds, music, texts and levels are decoded at runtime from your copy of the game. The texts of the game are in German.
+Graphics, sounds, music, texts and levels are decoded at runtime from your copy of the game. The formats are described in [ASSETS.md](ASSETS.md). The texts of the game are in German.
 
 ![Title screen](screenshots/title.png)
 
@@ -39,7 +39,8 @@ The engine needs these files, the subdirectories have to be kept:
 
 - `GRAF.DAT`, `PAL.DAT` and `FONT.DAT`
 - `GRAF/LEVEL.DAT` and `GRAF/LEVEL.INI`
-- the sounds and music in `DATA/W*.DAT`
+- the music in `GRAF/GRAF.001` to `GRAF/GRAF.018`
+- the sounds in `DATA/W001.DAT` to `DATA/W055.DAT`
 
 victory searches for `GRAF.DAT` in this order and loads all files from the first directory where it finds it:
 
