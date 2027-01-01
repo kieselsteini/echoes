@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
 		CHECK(g->spells[p] != UINT32_MAX); say("every little thing she does"); CHECK(g->spells[p] == UINT32_MAX);
 		say("every little thing she does"); CHECK(g->spells[p] == UINT32_MAX);
 		// the end of the campaign
-		say("there can be only one"); CHECK(state.ui.screen == SCREEN_ENDING); shot(race ? "end1.ppm" : "end0.ppm");
+		say("there can be only one"); if (state.ui.screen == SCREEN_VIDEO) end_video(state.ui.video); CHECK(state.ui.screen == SCREEN_ENDING); shot(race ? "end1.ppm" : "end0.ppm");
 		skip_ending(); CHECK(state.ui.credits); skip_ending(); CHECK(state.ui.screen == SCREEN_MENU);
 		// no act, no briefing and no statistics, also after the next mission
 		state.mission = 2; open_mission(race); menu_action(ACT_PLAY); say("noglues"); CHECK(state.secrets == SECRET_SKIP);

@@ -23,11 +23,11 @@ int main(int argc, char **argv) {
 	press(1); CHECK(state.ui.screen == SCREEN_ACT && g->race == 0);
 	for (int t = 0; t < 8; t++) update_game(); save("u_act0.ppm");
 	while (state.ui.ticks < ACT_FADE_IN + 30) update_game(); save("u_act1.ppm");
-	while (state.ui.screen == SCREEN_ACT) update_game(); CHECK(state.ui.screen == SCREEN_BRIEFING);
+	while (state.ui.screen == SCREEN_ACT) update_game(); state.ui.last_act = 0; CHECK(state.ui.screen == SCREEN_BRIEFING);
 	for (int r = 0; r < 2; r++) for (int m = 0; m < 14; m++) {
 		state.mission = m; open_mission(r);
 		CHECK((state.ui.screen == SCREEN_ACT) == (m == 0 || m == 4 || m == 7 || m == 11));
-		if (state.ui.screen == SCREEN_ACT) { while (state.ui.ticks < ACT_FADE_IN + 30) update_game(); char n[32]; snprintf(n, sizeof(n), "act%d%d.ppm", r, act_of(m)); save(n); key(' '); CHECK(state.ui.screen == SCREEN_BRIEFING); }
+		if (state.ui.screen == SCREEN_ACT) { while (state.ui.ticks < ACT_FADE_IN + 30) update_game(); char n[32]; snprintf(n, sizeof(n), "act%d%d.ppm", r, act_of(m)); save(n); key(' '); if (state.ui.screen == SCREEN_VIDEO) key(' '); CHECK(state.ui.screen == SCREEN_BRIEFING); }
 	}
 	state.mission = 0; open_briefing(0); key('w'); CHECK(state.ui.screen == SCREEN_GAME && g->dialog == DIALOG_TIPS); save("u_tips.ppm");
 	const int tick = g->tick; update_game(); CHECK(g->tick == tick);

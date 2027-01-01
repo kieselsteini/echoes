@@ -408,7 +408,22 @@ texts of the questions and errors of the save windows are the entries 21 to 25 o
 
 ## Videos
 
-The videos are standard Smacker files (`SMK2`).
+The videos are standard Smacker files (`SMK2`) with 12 frames per second and mono sound of 8 bits and 22050 Hz. `WAR2.EXE` switches to a
+screen of 320x200 pixels for them, which fills a monitor of 4:3, so the pixels are higher than wide. The intro starts in line 0, all others
+in line 30. The table at 0x30D80 gives their numbers, two for each video: the second one is for faster CD drives.
+
+| Video | Used for | Entry in `MUDDAT.CUD` |
+|-------|----------|-----------------------|
+| 0 | logo | `MAINDAT.WAR` 430 |
+| 1 | intro | 5, 6 |
+| 2, 3 | second act (mission 5) of the humans, orcs | 11, 0 |
+| 4, 5 | third act (mission 8) | 14, 12 |
+| 6, 7 | fourth act (mission 12) | 10, 2 |
+| 8, 9 | ending, before the last words | 3, 4 and 8, 9 |
+
+The video follows the screen of the act and comes before the briefing. Neither an act nor its video is shown twice in a row, for
+example after a defeat. The intro follows the logo only at the first start (`intro` in `WAR2.INI`), the button of the main menu plays it again
+without the logo.
 
 ## Timing
 
@@ -486,7 +501,9 @@ The game runs with 30 ticks per second. These values are not stored in the data 
 
 | Entry | Content |
 |-------|---------|
-| 5 | intro video |
+| 0, 2 to 6, 8 to 12, 14 | videos, see [Videos](#videos). 3 and 4, 5 and 6, 8 and 9 have the same content, the second one with more data |
+| 1, 13 | layouts for the window of own scenarios |
+| 7 | layout with four buttons, not used *(assumed)* |
 
 ## Music
 

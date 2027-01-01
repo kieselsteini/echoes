@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
 	if (setjmp(state.core.error)) { puts(state.core.message); return 1; }
 	open_archives(argv[1]); load_settings();
 	auto g = &state.game;
-	const bool intro = MUD_INTRO < state.data[ARC_MUD].count; // only on the CD, without it the maps follow each other
+	const bool intro = video_file(VIDEO_INTRO).size > 0; // only on the CD, without it the maps follow each other
 	open_menu(SCREEN_MENU);
 	for (int k = 0; k < DEMO_WAIT - 5; k++) update_game();
 	CHECK(state.ui.screen == SCREEN_MENU);
@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
 		CHECK(!g->dialog && state.ui.screen == SCREEN_GAME);
 		update_game();
 		CHECK(state.demo.active && state.ui.screen == (intro ? SCREEN_VIDEO : SCREEN_GAME));
-		if (intro) play_video(state.ui.video + 1); // its end
+		if (intro) end_video(state.ui.video); // its end
 	}
 	CHECK(state.demo.active && state.ui.screen == SCREEN_GAME); // starts again
 	handle_key(SDLK_SPACE, true, false);

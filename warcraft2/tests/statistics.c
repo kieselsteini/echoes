@@ -50,6 +50,7 @@ int main(int argc, char **argv) {
 			if (m == 6) { run(600); png("st6.ppm"); }
 			menu_action(ACT_CONTINUE);
 		}
+		if (state.ui.screen == SCREEN_VIDEO) handle_key(SDLK_SPACE, true, false);
 		CHECK(state.ui.screen == SCREEN_ENDING); choose_music(); CHECK(state.music.track == (race ? 7 : 3)); run(400); png(race ? "st1e.ppm" : "st0e.ppm");
 		handle_key(SDLK_SPACE, true, false); handle_key(SDLK_SPACE, true, false); CHECK(state.ui.screen == SCREEN_MENU);
 	}

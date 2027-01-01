@@ -4,13 +4,8 @@
 	war2.c - an engine for the original Warcraft II - Tides of Darkness data files, written by Sebastian Steinhauer <s.steinhauer@yahoo.de>
 
 	All data is read at runtime from the original archives MAINDAT.WAR, REZDAT.WAR and STRDAT.WAR. The sound
-	effects (SFXDAT.SUD, or SNDDAT.WAR of the shareware), the intro (MUDDAT.CUD) and the narrator (SNDDAT.WAR of
+	effects (SFXDAT.SUD, or SNDDAT.WAR of the shareware), the videos (MUDDAT.CUD) and the narrator (SNDDAT.WAR of
 	the CD) are optional.
-
-	Implemented so far: logo and intro video, title screen, menus, act screens, mission briefing and the first three
-	missions of both campaigns with moving, fighting, harvesting, building, training, ships, oil, walls and the fog of
-	war, music and sound effects. The computer players follow the scripts of the original. There is no
-	saving and no multi player yet.
 
 	usage: war2 [path to the game files]
 
@@ -188,7 +183,6 @@ enum {
 	STR_UNITS = 1, STR_MAIN = 4, STR_CAMPAIGN = 6, STR_SHAREWARE = 101, // STRDAT
 	STR_SHAREWARE_BRIEFING = 94, // the shareware has its own missions
 	STR_STATUS = 0, STR_DISPATCH = 54, STR_MESSAGES = 40, // only used with the full version
-	MUD_INTRO = 5, // MUDDAT
 	MISSIONS = 14, // of each campaign
 	// the screens of the acts and the menus of the full version
 	REZ_ACT = 19, REZ_ACT_PAL = 17, STR_ACTS = 61, ACT_FADE_IN = TICK_RATE / 2, ACT_FADE_OUT = 9 * TICK_RATE / 2, ACT_END = 5 * TICK_RATE,
@@ -258,6 +252,9 @@ enum { CARRY_NONE, CARRY_GOLD, CARRY_LUMBER, CARRY_OIL };
 enum { ANIM_NONE, ANIM_DIE, ANIM_STILL, ANIM_MOVE, ANIM_ATTACK, ANIM_NOTHING }; // the order of the scripts of a unit
 
 // the archives of the game
+// The videos in the order of the original program: one before the second, third and fourth act of each race, then the
+// endings of both races
+enum { VIDEO_LOGO, VIDEO_INTRO, VIDEO_ACT, VIDEO_ENDING = 8, VIDEO_COUNT = 10 };
 enum { ARC_MAIN, ARC_REZ, ARC_SND, ARC_STR, ARC_MUD, ARC_SPEECH, ARC_COUNT };
 
 static const char *ARCHIVES[ARC_COUNT] = { "MAINDAT.WAR", "REZDAT.WAR", "SNDDAT.WAR", "STRDAT.WAR", "MUDDAT.CUD", "SNDDAT.WAR" };
@@ -336,6 +333,7 @@ typedef struct settings_t {
 	uint8_t music, sound, speed, mouse_scroll, key_scroll; // sliders
 	uint8_t speech, feedback, building, war1_mouse, fog, terrain, tips; // switches
 	uint8_t tip; // the next hint which is shown
+	uint8_t intro; // it has been shown, later it is only played on demand
 } settings_t;
 
 // a unit or building on the map
@@ -547,7 +545,9 @@ static struct state_t {
 	} input;
 	struct {
 		int screen, ticks;
-		int video; // index of the running video
+		int video; // number of the running video
+		bool replay; // the intro has been chosen in the menu
+		int last_act, last_video; // the last ones of the campaign plus 1, they are not repeated
 		int count, pressed, fade;
 		button_t button[BUTTONS_MAX];
 		command_t command[COMMANDS_MAX];
@@ -5759,7 +5759,7 @@ static void load_settings(void) {
 	SDL_snprintf(path, sizeof(path), "%ssettings.dat", state.core.pref);
 	size_t size;
 	uint8_t *data = SDL_LoadFile(path, &size);
-	if (data && size == sizeof(settings_t)) {
+	if (data && size >= offsetof(settings_t, intro) && size <= sizeof(settings_t)) { // older files are shorter
 		memcpy(&state.settings, data, size);
 		for (uint8_t *v = &state.settings.music; v <= &state.settings.key_scroll; v++) *v = SDL_min(*v, SLIDER_MAX);
 		if (state.settings.tip > 55) state.settings.tip = 0;
@@ -5856,19 +5856,39 @@ static void end_demo(void) {
 	open_menu(SCREEN_MENU);
 }
 
-// play the logo and the intro, afterwards the title screen is shown
-static void play_video(int index) {
-	for (; index < 2; index++) {
-		const int archive = index ? ARC_MUD : ARC_MAIN, id = index ? MUD_INTRO : ids->logo;
-		if (id < state.data[archive].count && open_smk(res(archive, id))) {
-			set_screen(SCREEN_VIDEO);
-			state.ui.video = index;
-			return;
-		}
-	}
+// The entry of a video in MUDDAT.CUD. Some are stored twice, the second one has more data for faster drives and looks better.
+static blob_t video_file(const int video) {
+	static const uint8_t ENTRY[VIDEO_COUNT] = { [VIDEO_INTRO] = 6, [VIDEO_ACT] = 11, 0, 14, 12, 10, 2, [VIDEO_ENDING] = 4, 9 };
+	const int archive = video == VIDEO_LOGO ? ARC_MAIN : ARC_MUD, id = video == VIDEO_LOGO ? ids->logo : ENTRY[video];
+	return id < state.data[archive].count ? res(archive, id) : (blob_t){};
+}
+
+static void open_briefing(int race);
+static void open_last_words(void);
+static void play_video(int video);
+
+// what follows a video, also if it has been skipped or is missing
+static void end_video(const int video) {
 	stop_video();
 	if (state.demo.active) start_demo();
+	else if (video >= VIDEO_ENDING) open_last_words();
+	else if (video >= VIDEO_ACT) open_briefing(state.game.race);
+	else if (state.ui.replay) open_menu(SCREEN_MENU);
+	else if (video == VIDEO_LOGO && !state.settings.intro) play_video(VIDEO_INTRO);
 	else open_title();
+}
+
+static void play_video(const int video) {
+	if (!open_smk(video_file(video))) { end_video(video); return; }
+	set_screen(SCREEN_VIDEO);
+	state.ui.video = video;
+	if (video == VIDEO_INTRO && !state.settings.intro) { state.settings.intro = 1; save_settings(); }
+}
+
+// the button of the main menu
+static void replay_intro(void) {
+	state.ui.replay = true;
+	play_video(video_file(VIDEO_INTRO).size ? VIDEO_INTRO : VIDEO_LOGO);
 }
 
 // decode all frames of the video which are due
@@ -5876,7 +5896,7 @@ static void update_smk(void) {
 	if (state.ui.screen != SCREEN_VIDEO || state.core.paused) return;
 	const uint64_t now = SDL_GetTicksNS();
 	while (now >= state.smk.next) {
-		if (!next_frame()) { play_video(state.ui.video + 1); return; }
+		if (!next_frame()) { end_video(state.ui.video); return; }
 		state.smk.next += state.smk.frame_time;
 	}
 }
@@ -6000,7 +6020,7 @@ static void start_demo(void) {
 	const int step = state.demo.next++ % (2 * DEMO_MAPS);
 	state.demo.active = true;
 	state.demo.idle = 0;
-	if (step & 1) { play_video(1); return; }
+	if (step & 1) { play_video(VIDEO_INTRO); return; }
 	const blob_t f = res(ARC_MAIN, DEMO_MAP + step / 2), units = pud_chunk(f, "UNIT");
 	start_map(DEMO_MAP + step / 2, 0);
 	auto g = &state.game;
@@ -6065,11 +6085,23 @@ static void play_mission(const int race) {
 // the campaigns have four acts, the first screen of each one shows a map
 static int act_of(const int mission) { return mission < 4 ? 0 : mission < 7 ? 1 : mission < 11 ? 2 : 3; }
 
+// the second, third and fourth act start with a video
+static void end_act(void) {
+	const int race = state.game.race, act = act_of(state.mission), video = VIDEO_ACT + (act - 1) * 2 + race;
+	hush();
+	if (!act || state.ui.last_video == video + 1) { open_briefing(race); return; }
+	state.ui.last_video = video + 1;
+	play_video(video);
+}
+
 static void open_mission(const int race) {
 	state.game.race = race;
 	if (!state.mission) state.score = 0;
 	if (state.secrets & SECRET_SKIP) { hush(); play_mission(race); return; }
 	if (ids->full && (!state.mission || act_of(state.mission) != act_of(state.mission - 1))) {
+		const int act = act_of(state.mission) * 2 + race + 1;
+		if (state.ui.last_act == act) { end_act(); return; } // after a defeat
+		state.ui.last_act = act;
 		set_screen(SCREEN_ACT);
 		play_wave(0, ARC_MAIN, SFX_ACT + race);
 	} else open_briefing(race);
@@ -6171,7 +6203,7 @@ static void menu_action(const int action) {
 		case ACT_SAVE: open_saves(true); break;
 		case ACT_LOAD: open_saves(false); break;
 		case ACT_CAMPAIGN: open_menu(SCREEN_CAMPAIGN); break;
-		case ACT_REPLAY: play_video(0); break;
+		case ACT_REPLAY: replay_intro(); break;
 		case ACT_EXIT: state.core.running = false; break;
 		case ACT_HUMAN: state.mission = 0; open_mission(0); break;
 		case ACT_ORC: state.mission = 0; open_mission(1); break;
@@ -6260,15 +6292,19 @@ static void draw_buttons(const int style) {
 	}
 }
 
-// the videos are shown with doubled pixels in the middle of the screen
+// The original shows its videos with 320x200 pixels, which fill a screen of 4:3. All but the intro start at line 30.
 static void draw_video(void) {
 	const smk_t *m = &state.smk;
 	if (!m->image) return;
 	for (int i = 0; i < 256; i++) state.video.palette[i] = (uint32_t)m->palette[i][0] << 24 | (uint32_t)m->palette[i][1] << 16 | (uint32_t)m->palette[i][2] << 8 | 255;
-	const int zoom = m->width * 2 <= VIDEO_WIDTH && m->height * 2 <= VIDEO_HEIGHT ? 2 : 1;
-	const int left = (VIDEO_WIDTH - m->width * zoom) / 2, top = (VIDEO_HEIGHT - m->height * zoom) / 2;
 	memset(state.video.screen, 0, sizeof(state.video.screen));
-	for (int y = 0; y < m->height * zoom; y++) for (int x = 0; x < m->width * zoom; x++) pset(left + x, top + y, m->image[(y / zoom) * m->width + x / zoom]);
+	const bool small = m->width <= 320 && m->height <= 200;
+	const int top = !small ? (VIDEO_HEIGHT - m->height) / 2 : m->height + 30 <= 200 ? 30 : 0, left = small ? 0 : (VIDEO_WIDTH - m->width) / 2;
+	for (int y = 0; y < VIDEO_HEIGHT; y++) {
+		const int line = (small ? y * 200 / VIDEO_HEIGHT : y) - top;
+		if (line < 0 || line >= m->height) continue;
+		for (int x = 0; x < (small ? m->width * 2 : m->width); x++) pset(left + x, y, m->image[line * m->width + (small ? x / 2 : x)]);
+	}
 }
 
 // break a text into lines
@@ -8113,9 +8149,9 @@ static void handle_button(const bool left, const bool down) {
 	if (state.demo.active) { if (down) end_demo(); return; }
 	if (state.mp.notice[0] || (state.ui.screen >= SCREEN_NAME && state.ui.screen <= SCREEN_CUSTOM) || saves_open()) { if (left) mp_click(down); return; }
 	switch (state.ui.screen) {
-		case SCREEN_VIDEO: if (down) play_video(state.ui.video + 1); return;
+		case SCREEN_VIDEO: if (down) end_video(state.ui.video); return;
 		case SCREEN_TITLE: if (down) open_menu(SCREEN_MENU); return;
-		case SCREEN_ACT: if (down) open_briefing(state.game.race); return;
+		case SCREEN_ACT: if (down) end_act(); return;
 		case SCREEN_STATS: if (down && !state.ui.count) { close_stats(); return; } break; // there is no space for the button with many players
 		case SCREEN_ENDING: if (down) skip_ending(); return;
 		case SCREEN_GAME:
@@ -8302,10 +8338,10 @@ static void handle_key(const SDL_Keycode key, const bool down, const bool repeat
 	if (state.mp.notice[0]) { mp_key(key); return; }
 	if (saves_open()) { saves_key(key); return; }
 	switch (state.ui.screen) {
-		case SCREEN_VIDEO: play_video(state.ui.video + 1); break;
+		case SCREEN_VIDEO: end_video(state.ui.video); break;
 		case SCREEN_NAME: case SCREEN_CONNECT: case SCREEN_ADDRESS: case SCREEN_GAMES: case SCREEN_SETUP: case SCREEN_CUSTOM: mp_key(key); break;
 		case SCREEN_TITLE: open_menu(SCREEN_MENU); break;
-		case SCREEN_ACT: open_briefing(state.game.race); break;
+		case SCREEN_ACT: end_act(); break;
 		case SCREEN_STATS:
 			if (is_enter(key) || key == SDLK_ESCAPE || key == SDLK_SPACE) close_stats();
 			else button_key(key);
@@ -10468,7 +10504,9 @@ static void draw_scroll(const int layout, const int record, const int pitch, con
 
 enum { ENDING_PITCH = 29, CREDITS_PITCH = 25 };
 
-static void open_ending(void) {
+static void open_ending(void) { play_video(VIDEO_ENDING + state.game.race); }
+
+static void open_last_words(void) {
 	set_screen(SCREEN_ENDING);
 	state.ui.credits = false;
 	start_scroll(REZ_LAYOUT_ENDING, 1, ENDING_PITCH, game_text(STR_ENDING, state.game.race));
@@ -10594,7 +10632,7 @@ static void update_game(void) {
 	if (state.ui.fade < FADE_TICKS) state.ui.fade++;
 	state.ui.ticks++;
 	if (state.ui.screen == SCREEN_TITLE && state.ui.ticks >= TITLE_TICKS) open_menu(SCREEN_MENU);
-	if (state.ui.screen == SCREEN_ACT && state.ui.ticks >= ACT_END) open_briefing(state.game.race);
+	if (state.ui.screen == SCREEN_ACT && state.ui.ticks >= ACT_END) end_act();
 	if (state.ui.screen == SCREEN_STATS) stats_sound();
 	if (state.ui.screen == SCREEN_CREDITS && scroll_done(REZ_LAYOUT_CREDITS, 2)) open_menu(SCREEN_MENU);
 	if (state.ui.screen == SCREEN_ENDING && scroll_done(REZ_LAYOUT_ENDING, 1) && (state.ui.credits || !is_reading())) skip_ending();
@@ -10708,7 +10746,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 	if (!SDL_SetTextureScaleMode(state.video.texture, SDL_SCALEMODE_PIXELART)) fail("SDL_SetTextureScaleMode() error: %s", SDL_GetError());
 	SDL_HideCursor();
 	if (map || join) net_open(join, map, players, port, side);
-	else play_video(0);
+	else play_video(VIDEO_LOGO);
 
 	state.time.last = SDL_GetTicks();
 	return SDL_APP_CONTINUE;

@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
 	for (int m = 0; m < 14; m++) for (int race = 0; race < 2; race++) {
 		if (state.ui.screen != SCREEN_GAME) { start_map(mission_map(g->race), g->race); set_screen(SCREEN_GAME); }
 		say("tigerlily");
-		char t[16]; snprintf(t, sizeof(t), "%s %d", race ? "orc" : "human", m + 1); say(t); if (state.ui.screen == SCREEN_ACT) handle_key(32, true, false);
+		char t[16]; snprintf(t, sizeof(t), "%s %d", race ? "orc" : "human", m + 1); say(t); if (state.ui.screen == SCREEN_ACT) handle_key(32, true, false); if (state.ui.screen == SCREEN_VIDEO) handle_key(32, true, false);
 		if (state.ui.screen != SCREEN_BRIEFING || state.mission != m || g->race != race) failed++;
 		state.ui.ticks = 250; char n[32]; snprintf(n, sizeof(n), "b%02d_%d.ppm", m, race); save(n);
 		menu_action(ACT_PLAY);

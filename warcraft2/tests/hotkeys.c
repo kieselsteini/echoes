@@ -15,9 +15,9 @@ int main(int argc, char **argv) {
 	open_credits(); int n = 0; while (state.ui.screen == SCREEN_CREDITS && n < 60000) { run(1); n++; if (n == 9200) shot("hk_cr2.ppm"); } CHECK(state.ui.screen == SCREEN_MENU); printf("credits %d s, height %d\n", n / TICK_RATE, state.ui.scroll);
 	for (int race = 0; race < 2; race++) {
 		// the last words, then the credits
-		g->race = race; open_ending(); n = 0; while (!state.ui.credits && n < 9000) { run(1); n++; } CHECK(state.ui.credits && state.ui.screen == SCREEN_ENDING); printf("words %d s\n", n / TICK_RATE);
+		g->race = race; open_last_words(); n = 0; while (!state.ui.credits && n < 9000) { run(1); n++; } CHECK(state.ui.credits && state.ui.screen == SCREEN_ENDING); printf("words %d s\n", n / TICK_RATE);
 		run(400); shot(race ? "hk_e1.ppm" : "hk_e0.ppm"); key(SDLK_SPACE, 0); CHECK(state.ui.screen == SCREEN_MENU);
-		open_ending(); handle_button(true, true); CHECK(state.ui.credits); handle_button(true, true); CHECK(state.ui.screen == SCREEN_MENU);
+		open_last_words(); handle_button(true, true); CHECK(state.ui.credits); handle_button(true, true); CHECK(state.ui.screen == SCREEN_MENU);
 		// help
 		state.mission = 4; start_map(mission_map(race), race); set_screen(SCREEN_GAME); run(20);
 		key(SDLK_F1, 0); CHECK(g->dialog == DIALOG_HELP); key('h', 0); CHECK(g->dialog == DIALOG_KEYS && state.ui.page == 0 && !state.ui.button[1].enabled);

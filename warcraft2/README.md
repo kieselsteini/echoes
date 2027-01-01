@@ -26,7 +26,8 @@ The pictures show the German full version.
 
 ## Features
 
-- Human and orc campaigns with act screens, spoken briefings and videos, with the goals of all 28 missions
+- Human and orc campaigns with act screens, spoken briefings and the goals of all 28 missions
+- The videos of the CD: the intro (at the first start, later with the button of the main menu), one before the second, third and fourth act of each campaign and both endings. Any key or button skips them
 - Own scenarios on the 28 built in maps or map files (`*.PUD`) against up to seven allied computer opponents
 - Multiplayer for up to eight players over TCP/IP, with a search in the local network, computer opponents, alliances, messages and saved matches
 - Land units, ships and flying units, oil, upgrades of units and buildings
@@ -50,7 +51,7 @@ The pictures show the German full version.
 
 The game data is **not** part of this project. You need the files of an original copy of Warcraft II: Tides of Darkness (DOS). The full version is used with its own texts, it has been tested with the German one. The few texts which the engine adds are German or English, depending on the language of the data. The engine was started with the shareware version, which has not been tested again since the support of the full version.
 
-Needed are `MAINDAT.WAR`, `REZDAT.WAR` and `STRDAT.WAR`. `SFXDAT.SUD` (sound effects), `MUDDAT.CUD` (videos) and `SNDDAT.WAR` (narrator of the briefings, only on the CD) are optional. They are in the `DATA` directory of the game and have to stay together.
+Needed are `MAINDAT.WAR`, `REZDAT.WAR` and `STRDAT.WAR`. `SFXDAT.SUD` (sound effects), `MUDDAT.CUD` (intro, videos of the campaigns and endings, only on the CD) and `SNDDAT.WAR` (narrator of the briefings, only on the CD) are optional. They are in the `DATA` directory of the game and have to stay together.
 
 war2 searches for them in this order, in the directory itself and in its subdirectories `DATA` and `DEMODATA`:
 
@@ -280,7 +281,7 @@ name, other names take the remaining ones. A match which has been loaded cannot 
 
 ## Not yet there
 
-The videos of the CD (intro and endings) are missing, the demo goes on with the next fight instead of the intro. Towns of allies wait until they
+The audio tracks of the CD are not played, the music always comes from the FM synthesis. Towns of allies wait until they
 are rescued, they do not work on their own. The "Warcraft I" mouse control is a guess: the right button gives no
 orders there.
 
